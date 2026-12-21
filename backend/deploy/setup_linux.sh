@@ -18,7 +18,7 @@ fi
 
 echo "==> [1/6] Cài đặt gói hệ thống (git, python3, curl, nodejs)..."
 apt-get update -y
-apt-get install -y git python3 python3-venv python3-pip curl ca-certificates gnupg
+apt-get install -y git python3 python3-venv python3-pip curl ca-certificates gnupg ffmpeg
 
 if ! command -v node >/dev/null 2>&1; then
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -

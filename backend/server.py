@@ -2,6 +2,7 @@ import asyncio
 import hmac
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -121,6 +122,34 @@ def _run_ytdlp_download(video_id: str, quality: str) -> Path:
     cached = _find_cached_file(video_id, quality)
     if cached is None:
         raise RuntimeError("Không tìm thấy file audio sau khi tải.")
+
+    # Fix YouTube DASH M4A 2x duration header bug using fast stream-copy remux (zero re-encode, <50ms)
+    if cached.suffix.lower() in (".m4a", ".mp4") and shutil.which("ffmpeg"):
+        fixed_path = cached.with_suffix(".fixed.m4a")
+        remux = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(cached),
+                "-vn",
+                "-c:a",
+                "copy",
+                "-movflags",
+                "+faststart",
+                str(fixed_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if remux.returncode == 0 and fixed_path.exists() and fixed_path.stat().st_size > 1024:
+            os.replace(fixed_path, cached)
+        elif fixed_path.exists():
+            fixed_path.unlink(missing_ok=True)
+
     _evict_cache_if_needed()
     return cached
 

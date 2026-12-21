@@ -98,17 +98,47 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   final BehaviorSubject<String?> sponsorSkipNotice$ =
       BehaviorSubject<String?>.seeded(null);
 
+  bool _completionTriggeredForCurrent = false;
+
   Stream<PositionData> get positionDataStream =>
       Rx.combineLatest3<Duration, Duration, Duration?, PositionData>(
         _player.positionStream,
         _player.bufferedPositionStream,
         _player.durationStream,
-        (position, buffered, duration) => PositionData(
-          position: position,
-          bufferedPosition: buffered,
-          duration: duration ?? currentSong$.value?.duration ?? Duration.zero,
-        ),
+        (position, buffered, playerDuration) {
+          final metaDuration = currentSong$.value?.duration ?? Duration.zero;
+          // Guard against YouTube DASH M4A containers reporting 2x inflated duration
+          final effectiveDuration = _resolveEffectiveDuration(
+            playerDuration,
+            metaDuration,
+          );
+          final clampedPos = effectiveDuration > Duration.zero &&
+                  position > effectiveDuration
+              ? effectiveDuration
+              : position;
+          return PositionData(
+            position: clampedPos,
+            bufferedPosition: buffered,
+            duration: effectiveDuration,
+          );
+        },
       );
+
+  Duration _resolveEffectiveDuration(
+    Duration? playerDuration,
+    Duration metaDuration,
+  ) {
+    if (playerDuration == null || playerDuration == Duration.zero) {
+      return metaDuration;
+    }
+    if (metaDuration > Duration.zero) {
+      // If container duration is > 15s longer than YouTube metadata (e.g. 2x DASH bug), trust metadata
+      if (playerDuration > metaDuration + const Duration(seconds: 15)) {
+        return metaDuration;
+      }
+    }
+    return playerDuration;
+  }
 
   bool get shuffleEnabled => _shuffleEnabled;
   AudioServiceRepeatMode get repeatMode => _repeatMode;
@@ -158,8 +188,19 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // Forward player events to audio_service PlaybackState
     _player.playbackEventStream.listen(_broadcastState);
 
-    // SponsorBlock auto-skip listener
+    // SponsorBlock auto-skip + guard against trailing silence past real YouTube duration
     _player.positionStream.listen((pos) {
+      final song = currentSong$.value;
+      if (song != null &&
+          song.duration > Duration.zero &&
+          !_completionTriggeredForCurrent &&
+          pos >= song.duration + const Duration(seconds: 2)) {
+        _completionTriggeredForCurrent = true;
+        onTrackSignal?.call(song, SignalType.complete);
+        unawaited(_handleTrackCompleted());
+        return;
+      }
+
       if (!_sponsorBlockEnabled || _activeSkipSegments.isEmpty) return;
       final sec = pos.inMilliseconds / 1000.0;
       for (final seg in _activeSkipSegments) {
@@ -176,7 +217,8 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
     // Handle track completion
     _player.processingStateStream.listen((state) async {
-      if (state == ProcessingState.completed) {
+      if (state == ProcessingState.completed && !_completionTriggeredForCurrent) {
+        _completionTriggeredForCurrent = true;
         final finishedSong = currentSong$.value;
         if (finishedSong != null) {
           onTrackSignal?.call(finishedSong, SignalType.complete);
@@ -308,6 +350,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     isLoadingStream$.add(true);
     _activeSkipSegments = const [];
     _lastSkippedSegmentStart = null;
+    _completionTriggeredForCurrent = false;
 
     // Fetch SponsorBlock segments in background without delaying playback
     if (_sponsorBlockEnabled) {
@@ -381,6 +424,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   Future<void> _handleTrackCompleted() async {
     if (_repeatMode == AudioServiceRepeatMode.one) {
+      _completionTriggeredForCurrent = false;
       await _player.seek(Duration.zero);
       unawaited(_player.play());
       return;
