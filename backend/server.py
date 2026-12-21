@@ -1,4 +1,6 @@
 import asyncio
+import hmac
+import json
 import os
 import subprocess
 import sys
@@ -7,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
@@ -138,6 +140,29 @@ async def _ensure_audio_file(video_id: str, quality: str) -> Path:
 
 TUNNEL_URL_FILE = Path("/tmp/ybpre_tunnel_url.txt")
 TAILSCALE_DEFAULT_URL = os.environ.get("TAILSCALE_URL", "http://100.72.159.51:8787")
+API_PASSWORD = os.environ.get("API_PASSWORD", "").strip()
+
+
+def _verify_api_key(request: Request, key: str | None = Query(default=None)) -> None:
+    if not API_PASSWORD:
+        return
+    provided = (request.headers.get("x-api-key") or key or "").strip()
+    if not provided or not hmac.compare_digest(provided, API_PASSWORD):
+        raise HTTPException(status_code=401, detail="Sai mật khẩu truy cập (API_PASSWORD)")
+
+
+def _is_private_client(request: Request) -> bool:
+    # Requests coming through Cloudflare Tunnel always carry CF-Connecting-IP
+    if request.headers.get("cf-connecting-ip"):
+        return False
+    host = (request.client.host if request.client else "") or ""
+    return (
+        host.startswith("127.")
+        or host.startswith("100.")
+        or host.startswith("10.")
+        or host.startswith("192.168.")
+        or host == "::1"
+    )
 
 
 def _read_tunnel_url() -> str:
@@ -152,11 +177,75 @@ def _read_tunnel_url() -> str:
 
 
 @app.get("/", response_class=HTMLResponse)
-async def landing_page(request: Request) -> HTMLResponse:
+async def landing_page(
+    request: Request,
+    p: str | None = Query(default=None),
+) -> HTMLResponse:
+    # Protect public Cloudflare landing page with a password prompt when API_PASSWORD is set
+    unlocked = (
+        not API_PASSWORD
+        or _is_private_client(request)
+        or (p is not None and hmac.compare_digest(p.strip(), API_PASSWORD))
+    )
+
+    if not unlocked:
+        lock_html = """<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YBPre Music Server • Xác thực</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #1b1530 0%, #0d0e14 60%);
+      color: #f4f5f7; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .card {
+      width: 100%; max-width: 380px; background: rgba(26, 28, 40, 0.94);
+      border: 1px solid rgba(255,255,255,0.08); border-radius: 22px; padding: 28px 24px; text-align: center;
+    }
+    h1 { font-size: 21px; margin-bottom: 8px; }
+    p { font-size: 13px; color: #9ca3af; margin-bottom: 18px; }
+    input {
+      width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.14);
+      background: rgba(255,255,255,0.06); color: #fff; font-size: 14px; margin-bottom: 12px;
+    }
+    button {
+      width: 100%; padding: 12px; border: none; border-radius: 12px; font-weight: 700; font-size: 14px;
+      background: linear-gradient(135deg, #ff3b5c, #8b5cf6); color: #fff; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🔒 YBPre Music Server</h1>
+    <p>Nhập mật khẩu server để xem mã QR kết nối</p>
+    <form method="GET" action="/">
+      <input type="password" name="p" placeholder="Mật khẩu (API_PASSWORD)..." required autofocus />
+      <button type="submit">Mở khóa</button>
+    </form>
+  </div>
+</body>
+</html>"""
+        return HTMLResponse(content=lock_html, status_code=200)
+
     tunnel_url = _read_tunnel_url()
     tailscale_url = TAILSCALE_DEFAULT_URL
     request_origin = str(request.base_url).rstrip("/")
     primary_url = tunnel_url or request_origin or tailscale_url
+    qr_tunnel_payload = json.dumps(
+        {"url": tunnel_url or primary_url, "key": API_PASSWORD}
+        if API_PASSWORD
+        else (tunnel_url or primary_url)
+    )
+    qr_tailscale_payload = json.dumps(
+        {"url": tailscale_url, "key": API_PASSWORD}
+        if API_PASSWORD
+        else tailscale_url
+    )
+    lock_badge = "🔒 Bảo mật bằng mật khẩu" if API_PASSWORD else "🔓 Chưa đặt mật khẩu"
 
     html = f"""<!DOCTYPE html>
 <html lang="vi">
@@ -266,9 +355,9 @@ async def landing_page(request: Request) -> HTMLResponse:
 </head>
 <body>
   <div class="card">
-    <div class="badge"><span class="dot"></span>YBPre Audio Proxy • Online</div>
+    <div class="badge"><span class="dot"></span>YBPre Proxy • {lock_badge}</div>
     <h1>Quét QR Kết Nối Server</h1>
-    <p class="sub">Mở app YBPre Music → Cài đặt → biểu tượng QR để cập nhật nhanh</p>
+    <p class="sub">Quét mã này trong app YBPre Music để tự động cập nhật cả URL & mật khẩu</p>
 
     <div class="tabs">
       <button id="tab-tunnel" class="tab active" onclick="selectMode('tunnel')">Cloudflare Public</button>
@@ -288,19 +377,26 @@ async def landing_page(request: Request) -> HTMLResponse:
   </div>
 
   <script>
-    const URLS = {{
+    const DISPLAY_URLS = {{
       tunnel: {tunnel_url!r} || {primary_url!r},
       tailscale: {tailscale_url!r}
     }};
-    let currentUrl = URLS.tunnel;
+    const QR_PAYLOADS = {{
+      tunnel: {qr_tunnel_payload},
+      tailscale: {qr_tailscale_payload}
+    }};
+    let currentUrl = DISPLAY_URLS.tunnel;
 
-    function renderQr(url) {{
-      currentUrl = url;
-      document.getElementById('url-display').textContent = url;
+    function renderQr(mode) {{
+      currentUrl = DISPLAY_URLS[mode];
+      document.getElementById('url-display').textContent = currentUrl;
       const el = document.getElementById('qrcode');
       el.innerHTML = '';
+      const payload = typeof QR_PAYLOADS[mode] === 'string'
+        ? QR_PAYLOADS[mode]
+        : JSON.stringify(QR_PAYLOADS[mode]);
       new QRCode(el, {{
-        text: url,
+        text: payload,
         width: 220,
         height: 220,
         colorDark: '#0d0e14',
@@ -312,7 +408,7 @@ async def landing_page(request: Request) -> HTMLResponse:
     function selectMode(mode) {{
       document.getElementById('tab-tunnel').classList.toggle('active', mode === 'tunnel');
       document.getElementById('tab-ts').classList.toggle('active', mode === 'tailscale');
-      renderQr(URLS[mode]);
+      renderQr(mode);
     }}
 
     function copyUrl() {{
@@ -321,7 +417,7 @@ async def landing_page(request: Request) -> HTMLResponse:
       }});
     }}
 
-    renderQr(URLS.tunnel);
+    renderQr('tunnel');
   </script>
 </body>
 </html>"""
@@ -333,12 +429,12 @@ async def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "ts": int(time.time()),
-        "tunnel_url": _read_tunnel_url(),
+        "auth_required": bool(API_PASSWORD),
         "tailscale_url": TAILSCALE_DEFAULT_URL,
     }
 
 
-@app.get("/api/stream/{video_id}")
+@app.get("/api/stream/{video_id}", dependencies=[Depends(_verify_api_key)])
 async def stream_audio(
     video_id: str,
     request: Request,
@@ -417,7 +513,7 @@ async def stream_audio(
     )
 
 
-@app.post("/api/prefetch/{video_id}")
+@app.post("/api/prefetch/{video_id}", dependencies=[Depends(_verify_api_key)])
 async def prefetch_audio(
     video_id: str,
     quality: str = Query(default="high", pattern="^(low|medium|high)$"),
@@ -510,7 +606,7 @@ def _extract_videos(
             _extract_videos(item, results, seen, limit, max_minutes)
 
 
-@app.get("/api/search")
+@app.get("/api/search", dependencies=[Depends(_verify_api_key)])
 async def search_songs(
     q: str = Query(..., min_length=1),
     limit: int = Query(default=20, ge=1, le=40),
@@ -525,7 +621,7 @@ async def search_songs(
     return results
 
 
-@app.get("/api/related/{video_id}")
+@app.get("/api/related/{video_id}", dependencies=[Depends(_verify_api_key)])
 async def related_songs(
     video_id: str,
     limit: int = Query(default=15, ge=1, le=30),

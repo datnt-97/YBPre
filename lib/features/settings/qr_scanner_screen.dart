@@ -1,6 +1,13 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../../app/theme/app_theme.dart';
+
+class ScannedProxyConfig {
+  const ScannedProxyConfig({required this.url, this.apiKey});
+  final String url;
+  final String? apiKey;
+}
 
 class QrScannerScreen extends StatefulWidget {
   const QrScannerScreen({super.key});
@@ -28,10 +35,31 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
       final raw = barcode.rawValue?.trim();
       if (raw == null || raw.isEmpty) continue;
 
+      // Support JSON QR payload: {"url": "https://...", "key": "..."}
+      if (raw.startsWith('{')) {
+        try {
+          final map = jsonDecode(raw) as Map<String, dynamic>;
+          final url = (map['url'] as String?)?.trim() ?? '';
+          final key = (map['key'] as String?)?.trim();
+          if (url.startsWith('http://') || url.startsWith('https://')) {
+            _handled = true;
+            Navigator.of(context).pop<ScannedProxyConfig>(
+              ScannedProxyConfig(
+                url: url.replaceAll(RegExp(r'/+$'), ''),
+                apiKey: key,
+              ),
+            );
+            return;
+          }
+        } catch (_) {}
+      }
+
+      // Support plain URL QR payload
       if (raw.startsWith('http://') || raw.startsWith('https://')) {
         _handled = true;
-        final cleaned = raw.replaceAll(RegExp(r'/+$'), '');
-        Navigator.of(context).pop<String>(cleaned);
+        Navigator.of(context).pop<ScannedProxyConfig>(
+          ScannedProxyConfig(url: raw.replaceAll(RegExp(r'/+$'), '')),
+        );
         return;
       }
     }
@@ -63,7 +91,6 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
             controller: _controller,
             onDetect: _onDetect,
           ),
-          // Framing overlay
           Center(
             child: Container(
               width: 250,
@@ -85,7 +112,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                 borderRadius: BorderRadius.circular(14),
               ),
               child: const Text(
-                'Đưa camera vào mã QR hiển thị trên trang chủ server\n(http://100.72.159.51:8787)',
+                'Đưa camera vào mã QR trên trang chủ server\n(tự động điền cả URL và mật khẩu bảo mật)',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white, fontSize: 13.5),
               ),

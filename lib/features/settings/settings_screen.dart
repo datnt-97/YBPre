@@ -32,15 +32,20 @@ class SettingsScreen extends ConsumerWidget {
             subtitle: Text(
               settings.proxyBaseUrl.isEmpty
                   ? 'Đang tắt (Chạy trực tiếp Client-side)'
-                  : settings.proxyBaseUrl,
+                  : '${settings.proxyBaseUrl}${settings.proxyApiKey.isNotEmpty ? ' • 🔒 Đã đặt mật khẩu' : ''}',
             ),
             trailing: IconButton(
               tooltip: 'Quét mã QR Server',
               icon: const Icon(Icons.qr_code_scanner_rounded),
               onPressed: () => _scanQrAndApply(context, ref, notifier),
             ),
-            onTap: () =>
-                _showProxyDialog(context, ref, settings.proxyBaseUrl, notifier),
+            onTap: () => _showProxyDialog(
+              context,
+              ref,
+              settings.proxyBaseUrl,
+              settings.proxyApiKey,
+              notifier,
+            ),
           ),
           ListTile(
             leading: const Icon(Icons.high_quality_rounded),
@@ -165,24 +170,26 @@ class SettingsScreen extends ConsumerWidget {
     WidgetRef ref,
     SettingsNotifier notifier,
   ) async {
-    final scannedUrl = await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(builder: (_) => const QrScannerScreen()),
+    final scanned = await Navigator.of(context).push<ScannedProxyConfig>(
+      MaterialPageRoute<ScannedProxyConfig>(
+        builder: (_) => const QrScannerScreen(),
+      ),
     );
-    if (scannedUrl == null || scannedUrl.isEmpty) return;
+    if (scanned == null || scanned.url.isEmpty) return;
 
-    await notifier.setProxyBaseUrl(scannedUrl);
+    await notifier.setProxyConfig(scanned.url, apiKey: scanned.apiKey);
     ref.invalidate(homeFeedProvider);
 
-    // Quick health check
-    String statusText = 'Đã cập nhật server: $scannedUrl';
+    String statusText = 'Đã cập nhật server: ${scanned.url}';
     try {
       final dio = ref.read(youtubeServiceProvider).dio;
-      final res = await dio.get<Map<String, dynamic>>('$scannedUrl/health');
+      final res = await dio.get<Map<String, dynamic>>('${scanned.url}/health');
       if (res.statusCode == 200 && res.data?['status'] == 'ok') {
-        statusText = 'Kết nối Server thành công: $scannedUrl';
+        final secured = (scanned.apiKey?.isNotEmpty ?? false) ? ' (🔒 có mật khẩu)' : '';
+        statusText = 'Kết nối Server thành công$secured: ${scanned.url}';
       }
     } catch (_) {
-      statusText = 'Đã lưu URL: $scannedUrl (chưa kiểm tra được /health)';
+      statusText = 'Đã lưu URL: ${scanned.url} (chưa kiểm tra được /health)';
     }
 
     if (context.mounted) {
@@ -195,10 +202,12 @@ class SettingsScreen extends ConsumerWidget {
   void _showProxyDialog(
     BuildContext context,
     WidgetRef ref,
-    String current,
+    String currentUrl,
+    String currentKey,
     SettingsNotifier notifier,
   ) {
-    final ctrl = TextEditingController(text: current);
+    final urlCtrl = TextEditingController(text: currentUrl);
+    final keyCtrl = TextEditingController(text: currentKey);
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -208,9 +217,19 @@ class SettingsScreen extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             TextField(
-              controller: ctrl,
+              controller: urlCtrl,
               decoration: const InputDecoration(
+                labelText: 'Server URL',
                 hintText: 'https://xxxx.trycloudflare.com hoặc http://100.72.159.51:8787',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: keyCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Mật khẩu Server (API_PASSWORD)',
+                hintText: 'Để trống nếu server không đặt mật khẩu',
               ),
             ),
             const SizedBox(height: 12),
@@ -230,15 +249,10 @@ class SettingsScreen extends ConsumerWidget {
                   avatar: const Icon(Icons.vpn_lock_rounded, size: 16),
                   label: const Text('Tailscale PC0L02'),
                   onPressed: () {
-                    ctrl.text = 'http://100.72.159.51:8787';
+                    urlCtrl.text = 'http://100.72.159.51:8787';
                   },
                 ),
               ],
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Để trống nếu muốn chạy trực tiếp không qua proxy.',
-              style: TextStyle(fontSize: 12, color: Colors.white60),
             ),
           ],
         ),
@@ -249,7 +263,7 @@ class SettingsScreen extends ConsumerWidget {
           ),
           FilledButton(
             onPressed: () {
-              notifier.setProxyBaseUrl(ctrl.text);
+              notifier.setProxyConfig(urlCtrl.text, apiKey: keyCtrl.text);
               ref.invalidate(homeFeedProvider);
               Navigator.pop(ctx);
             },

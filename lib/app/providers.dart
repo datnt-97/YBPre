@@ -91,6 +91,7 @@ class AppSettings {
     this.loudnessBoostEnabled = false,
     this.dynamicPlayerTheme = true,
     this.proxyBaseUrl = 'http://127.0.0.1:8787',
+    this.proxyApiKey = '',
   });
 
   final bool amoledDark;
@@ -101,6 +102,7 @@ class AppSettings {
   final bool loudnessBoostEnabled;
   final bool dynamicPlayerTheme;
   final String proxyBaseUrl;
+  final String proxyApiKey;
 
   AppSettings copyWith({
     bool? amoledDark,
@@ -111,6 +113,7 @@ class AppSettings {
     bool? loudnessBoostEnabled,
     bool? dynamicPlayerTheme,
     String? proxyBaseUrl,
+    String? proxyApiKey,
   }) {
     return AppSettings(
       amoledDark: amoledDark ?? this.amoledDark,
@@ -121,6 +124,7 @@ class AppSettings {
       loudnessBoostEnabled: loudnessBoostEnabled ?? this.loudnessBoostEnabled,
       dynamicPlayerTheme: dynamicPlayerTheme ?? this.dynamicPlayerTheme,
       proxyBaseUrl: proxyBaseUrl ?? this.proxyBaseUrl,
+      proxyApiKey: proxyApiKey ?? this.proxyApiKey,
     );
   }
 }
@@ -142,6 +146,7 @@ class SettingsNotifier extends Notifier<AppSettings> {
     final loudnessBoost = prefs.getBool('loudness_boost') ?? false;
     final dynamicTheme = prefs.getBool('dynamic_theme') ?? true;
     final proxyUrl = prefs.getString('proxy_base_url') ?? 'http://127.0.0.1:8787';
+    final proxyKey = prefs.getString('proxy_api_key') ?? '';
     final quality = AudioQuality
         .values[qualityIdx.clamp(0, AudioQuality.values.length - 1)];
 
@@ -154,9 +159,10 @@ class SettingsNotifier extends Notifier<AppSettings> {
       loudnessBoostEnabled: loudnessBoost,
       dynamicPlayerTheme: dynamicTheme,
       proxyBaseUrl: proxyUrl,
+      proxyApiKey: proxyKey,
     );
 
-    ref.read(youtubeServiceProvider).setProxyBaseUrl(proxyUrl);
+    ref.read(youtubeServiceProvider).setProxyConfig(proxyUrl, apiKey: proxyKey);
     final handler = ref.read(audioHandlerProvider);
     handler.setAudioQuality(quality);
     handler.setAutoplayEnabled(autoplay);
@@ -212,13 +218,17 @@ class SettingsNotifier extends Notifier<AppSettings> {
     await prefs.setBool('dynamic_theme', enabled);
   }
 
-  Future<void> setProxyBaseUrl(String url) async {
-    final clean = url.trim().replaceAll(RegExp(r'/+$'), '');
-    state = state.copyWith(proxyBaseUrl: clean);
-    ref.read(youtubeServiceProvider).setProxyBaseUrl(clean);
+  Future<void> setProxyConfig(String url, {String? apiKey}) async {
+    final cleanUrl = url.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleanKey = (apiKey ?? state.proxyApiKey).trim();
+    state = state.copyWith(proxyBaseUrl: cleanUrl, proxyApiKey: cleanKey);
+    ref.read(youtubeServiceProvider).setProxyConfig(cleanUrl, apiKey: cleanKey);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('proxy_base_url', clean);
+    await prefs.setString('proxy_base_url', cleanUrl);
+    await prefs.setString('proxy_api_key', cleanKey);
   }
+
+  Future<void> setProxyBaseUrl(String url) => setProxyConfig(url);
 }
 
 final settingsProvider = NotifierProvider<SettingsNotifier, AppSettings>(

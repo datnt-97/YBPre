@@ -119,19 +119,33 @@ class YouTubeService {
   /// Hybrid Backend Proxy URL (default: localhost:8787 via adb reverse / web,
   /// or user's LAN/VPS URL in Settings). Leave empty for direct client-side mode.
   String _proxyBaseUrl = 'http://127.0.0.1:8787';
+  String _proxyApiKey = '';
 
   String get proxyBaseUrl => _proxyBaseUrl;
+  String get proxyApiKey => _proxyApiKey;
   bool get useProxy => _proxyBaseUrl.trim().isNotEmpty;
 
-  void setProxyBaseUrl(String url) {
+  void setProxyConfig(String url, {String? apiKey}) {
     _proxyBaseUrl = url.trim().replaceAll(RegExp(r'/+$'), '');
+    if (apiKey != null) {
+      _proxyApiKey = apiKey.trim();
+    }
   }
+
+  void setProxyBaseUrl(String url) => setProxyConfig(url);
+
+  Map<String, String> get _proxyHeaders => {
+        if (_proxyApiKey.isNotEmpty) 'X-API-Key': _proxyApiKey,
+      };
 
   String getProxyStreamUrl(
     String videoId, {
     AudioQuality quality = AudioQuality.high,
   }) {
-    return '$_proxyBaseUrl/api/stream/$videoId?quality=${quality.name}';
+    final keyParam = _proxyApiKey.isNotEmpty
+        ? '&key=${Uri.encodeQueryComponent(_proxyApiKey)}'
+        : '';
+    return '$_proxyBaseUrl/api/stream/$videoId?quality=${quality.name}$keyParam';
   }
 
   Dio get dio => _dio;
@@ -167,6 +181,7 @@ class YouTubeService {
               'limit': limit,
               'max_minutes': ?maxDurationMinutes,
             },
+            options: Options(headers: _proxyHeaders),
           );
           if (res.data != null && res.data!.isNotEmpty) {
             return res.data!
@@ -450,6 +465,7 @@ class YouTubeService {
         await _dio.post<void>(
           '$_proxyBaseUrl/api/prefetch/$videoId',
           queryParameters: {'quality': quality.name},
+          options: Options(headers: _proxyHeaders),
         );
       } catch (_) {
         // Silent background prefetch
@@ -475,6 +491,7 @@ class YouTubeService {
           final res = await _dio.get<List<dynamic>>(
             '$_proxyBaseUrl/api/related/$videoId',
             queryParameters: {'limit': limit},
+            options: Options(headers: _proxyHeaders),
           );
           if (res.data != null && res.data!.isNotEmpty) {
             return res.data!
