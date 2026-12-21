@@ -12,8 +12,8 @@ on:
 
 jobs:
   build-ios:
-    name: Build Unsigned iOS IPA (macOS)
-    runs-on: macos-latest
+    name: Build Unsigned iOS IPA (macOS Intel)
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

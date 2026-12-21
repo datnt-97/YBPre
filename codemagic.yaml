@@ -1,0 +1,29 @@
+workflows:
+  ios-unsigned:
+    name: YBPre Music iOS (Unsigned IPA)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Ensure iOS 14.0 deployment target
+        script: |
+          cd ios
+          if [ -f Podfile ]; then
+            sed -i '' "s/# platform :ios, .*/platform :ios, '14.0'/g" Podfile
+            sed -i '' "s/platform :ios, '12.0'/platform :ios, '14.0'/g" Podfile
+          fi
+      - name: Build unsigned iOS release
+        script: flutter build ios --release --no-codesign
+      - name: Package Runner.app into IPA
+        script: |
+          mkdir -p build/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ipa/Payload/
+          cd build/ipa
+          zip -r -9 YBPre-iOS-unsigned.ipa Payload
+    artifacts:
+      - build/ipa/YBPre-iOS-unsigned.ipa
