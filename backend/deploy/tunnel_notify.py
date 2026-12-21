@@ -44,12 +44,28 @@ def send_email(tunnel_url: str) -> None:
         f"Hướng dẫn: Mở app YBPre Music -> Cài đặt -> Audio Proxy Server -> dán URL trên và bấm Lưu.\n"
     )
 
+    # Try configured port first, then automatically fallback to SSL port 465
     try:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
-            server.ehlo()
-            server.starttls()
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, 465, timeout=20) as server:
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        else:
+            try:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
+            except Exception as first_err:
+                print(
+                    f"[WARN] SMTP port {smtp_port} failed ({first_err}), retrying SSL port 465...",
+                    flush=True,
+                )
+                with smtplib.SMTP_SSL(smtp_host, 465, timeout=20) as server:
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
         print(f"[OK] Sent tunnel URL email to {mail_to}", flush=True)
     except Exception as exc:
         print(f"[ERROR] Failed to send email: {exc}", flush=True)
