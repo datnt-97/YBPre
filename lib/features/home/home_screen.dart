@@ -46,15 +46,14 @@ class HomeScreen extends ConsumerWidget {
                 floating: true,
                 title: Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [AppTheme.primaryAccent, AppTheme.secondaryAccent],
-                        ),
-                        borderRadius: BorderRadius.circular(10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.asset(
+                        'assets/icon/app_icon.png',
+                        width: 32,
+                        height: 32,
+                        fit: BoxFit.cover,
                       ),
-                      child: const Icon(Icons.graphic_eq_rounded, size: 20),
                     ),
                     const SizedBox(width: 10),
                     const Text('YBPre Music'),
