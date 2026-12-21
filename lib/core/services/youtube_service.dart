@@ -148,6 +148,29 @@ class YouTubeService {
     return '$_proxyBaseUrl/api/stream/$videoId?quality=${quality.name}$keyParam';
   }
 
+  /// Ensures the proxy server has finished downloading/caching the track
+  /// before ExoPlayer opens it (avoids ExoPlayer's 8-second read timeout on cold songs).
+  Future<void> warmUpProxyStream(
+    String videoId, {
+    AudioQuality quality = AudioQuality.high,
+  }) async {
+    if (!useProxy) return;
+    final url = getProxyStreamUrl(videoId, quality: quality);
+    await _dio.get<List<int>>(
+      url,
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(seconds: 45),
+        sendTimeout: const Duration(seconds: 15),
+        headers: {
+          ..._proxyHeaders,
+          'Range': 'bytes=0-1',
+        },
+        validateStatus: (s) => s != null && (s == 200 || s == 206),
+      ),
+    );
+  }
+
   Dio get dio => _dio;
 
   static const _webInnerTubeContext = {

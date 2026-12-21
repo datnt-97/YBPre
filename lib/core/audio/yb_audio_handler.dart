@@ -331,6 +331,8 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (hasRealLocalFile) {
         source = AudioSource.file(savedLocalPath);
       } else if (_yt.useProxy && !song.id.startsWith('web_demo_')) {
+        // Wait for proxy to cache cold tracks (up to 45s) so ExoPlayer never hits 8s timeout
+        await _yt.warmUpProxyStream(song.id, quality: _audioQuality);
         final proxyUrl = _yt.getProxyStreamUrl(
           song.id,
           quality: _audioQuality,

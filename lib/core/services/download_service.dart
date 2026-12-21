@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -50,6 +51,7 @@ class DownloadService {
         final response = await _yt.dio.download(
           proxyUrl,
           tempPath,
+          options: Options(receiveTimeout: const Duration(seconds: 60)),
           onReceiveProgress: (received, total) {
             if (total > 0) {
               onProgress?.call((received / total).clamp(0.0, 1.0));
