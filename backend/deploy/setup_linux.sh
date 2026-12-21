@@ -52,15 +52,16 @@ if [[ ! -f "${ENV_FILE}" ]]; then
   read -r -p "Nhập Gmail gửi thông báo (VD: you@gmail.com): " SMTP_USER
   read -r -s -p "Nhập Gmail App Password (16 ký tự, không phải mật khẩu Gmail thường): " SMTP_PASS
   echo ""
+  SMTP_PASS="${SMTP_PASS// /}"
   read -r -p "Nhập Email nhận URL (Enter để dùng luôn ${SMTP_USER}): " MAIL_TO
   MAIL_TO="${MAIL_TO:-$SMTP_USER}"
 
   cat > "${ENV_FILE}" <<EOF
 SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
-SMTP_USER=${SMTP_USER}
-SMTP_PASS=${SMTP_PASS}
-MAIL_TO=${MAIL_TO}
+SMTP_USER="${SMTP_USER}"
+SMTP_PASS="${SMTP_PASS}"
+MAIL_TO="${MAIL_TO}"
 YBPRE_LOCAL_URL=http://127.0.0.1:8787
 EOF
   chmod 600 "${ENV_FILE}"
