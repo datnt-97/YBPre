@@ -49,6 +49,11 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>YBPre Music cần quyền Camera để quét mã QR cập nhật địa chỉ Server nghe nhạc.</string>
 	<key>UIBackgroundModes</key>

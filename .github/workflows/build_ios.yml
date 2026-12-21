@@ -1,0 +1,57 @@
+name: Build iOS (.ipa) & Android (.apk)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'lib/**'
+      - 'ios/**'
+      - 'pubspec.yaml'
+      - '.github/workflows/build_ios.yml'
+
+jobs:
+  build-ios:
+    name: Build Unsigned iOS IPA (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Ensure iOS 14.0+ deployment target in Podfile
+        run: |
+          cd ios
+          if [ ! -f Podfile ]; then
+            flutter precache --ios
+          fi
+          if [ -f Podfile ]; then
+            sed -i '' "s/# platform :ios, .*/platform :ios, '14.0'/g" Podfile
+            sed -i '' "s/platform :ios, '12.0'/platform :ios, '14.0'/g" Podfile
+            sed -i '' "s/platform :ios, '13.0'/platform :ios, '14.0'/g" Podfile
+          fi
+
+      - name: Build iOS release (unsigned)
+        run: flutter build ios --release --no-codesign
+
+      - name: Package Runner.app into YBPre-iOS-unsigned.ipa
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ipa/Payload/
+          cd build/ipa
+          zip -r -9 YBPre-iOS-unsigned.ipa Payload
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YBPre-iOS-unsigned-ipa
+          path: build/ipa/YBPre-iOS-unsigned.ipa
+          retention-days: 30
