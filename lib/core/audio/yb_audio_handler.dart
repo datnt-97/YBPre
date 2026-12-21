@@ -1,0 +1,591 @@
+import 'dart:async';
+import 'dart:io' show File, Platform;
+import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:just_audio/just_audio.dart';
+import 'package:rxdart/rxdart.dart';
+import '../models/song.dart';
+import '../services/sponsorblock_service.dart';
+import '../services/youtube_service.dart';
+import 'youtube_stream_audio_source.dart';
+
+class PositionData {
+  const PositionData({
+    required this.position,
+    required this.bufferedPosition,
+    required this.duration,
+  });
+
+  final Duration position;
+  final Duration bufferedPosition;
+  final Duration duration;
+}
+
+enum EqualizerPreset {
+  flat('Phẳng (Flat)', [0.0, 0.0, 0.0, 0.0, 0.0]),
+  bassBoost('Tăng Bass', [5.0, 3.5, 0.5, 0.0, 1.0]),
+  pop('Pop', [-1.0, 2.0, 4.0, 2.0, -1.0]),
+  rock('Rock', [4.0, 2.0, -1.0, 2.5, 4.0]),
+  vocal('Giọng hát (Vocal)', [-2.0, 1.0, 4.5, 3.0, 0.0]),
+  acoustic('Acoustic', [2.0, 1.0, 1.5, 2.5, 3.0]);
+
+  const EqualizerPreset(this.label, this.gainsDb);
+  final String label;
+  final List<double> gainsDb;
+}
+
+typedef TrackSignalCallback = Future<void> Function(
+  Song song,
+  SignalType signal,
+);
+typedef AutoplayFetcher = Future<List<Song>> Function(Song currentSong);
+typedef LocalPathLookup = Future<String?> Function(String songId);
+
+class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
+  YbAudioHandler({
+    required YouTubeService youtubeService,
+    SponsorBlockService? sponsorBlockService,
+    this.onTrackSignal,
+    this.onNeedAutoplay,
+    this.localPathLookup,
+  })  : _yt = youtubeService,
+        _sponsorBlock = sponsorBlockService ?? SponsorBlockService() {
+    _initPlayer();
+    _init();
+  }
+
+  final YouTubeService _yt;
+  final SponsorBlockService _sponsorBlock;
+  late final AudioPlayer _player;
+  AndroidEqualizer? _androidEqualizer;
+  AndroidLoudnessEnhancer? _loudnessEnhancer;
+
+  TrackSignalCallback? onTrackSignal;
+  AutoplayFetcher? onNeedAutoplay;
+  LocalPathLookup? localPathLookup;
+
+  final List<Song> _songs = [];
+  int _currentIndex = -1;
+  bool _shuffleEnabled = false;
+  AudioServiceRepeatMode _repeatMode = AudioServiceRepeatMode.none;
+  AudioQuality _audioQuality = AudioQuality.high;
+  bool _autoplayEnabled = true;
+  bool _sponsorBlockEnabled = true;
+  bool _skipSilenceEnabled = false;
+  bool _loudnessBoostEnabled = false;
+  EqualizerPreset _eqPreset = EqualizerPreset.flat;
+
+  List<SkipSegment> _activeSkipSegments = const [];
+  double? _lastSkippedSegmentStart;
+
+  // Sleep timer state
+  Timer? _sleepTimer;
+  final BehaviorSubject<DateTime?> sleepTimerEnd$ =
+      BehaviorSubject<DateTime?>.seeded(null);
+
+  // Reactive streams for UI
+  final BehaviorSubject<List<Song>> songsQueue$ =
+      BehaviorSubject<List<Song>>.seeded(const []);
+  final BehaviorSubject<Song?> currentSong$ =
+      BehaviorSubject<Song?>.seeded(null);
+  final BehaviorSubject<bool> isLoadingStream$ =
+      BehaviorSubject<bool>.seeded(false);
+  final BehaviorSubject<double> playbackSpeed$ =
+      BehaviorSubject<double>.seeded(1.0);
+  final BehaviorSubject<EqualizerPreset> eqPreset$ =
+      BehaviorSubject<EqualizerPreset>.seeded(EqualizerPreset.flat);
+  final BehaviorSubject<String?> sponsorSkipNotice$ =
+      BehaviorSubject<String?>.seeded(null);
+
+  Stream<PositionData> get positionDataStream =>
+      Rx.combineLatest3<Duration, Duration, Duration?, PositionData>(
+        _player.positionStream,
+        _player.bufferedPositionStream,
+        _player.durationStream,
+        (position, buffered, duration) => PositionData(
+          position: position,
+          bufferedPosition: buffered,
+          duration: duration ?? currentSong$.value?.duration ?? Duration.zero,
+        ),
+      );
+
+  bool get shuffleEnabled => _shuffleEnabled;
+  AudioServiceRepeatMode get repeatMode => _repeatMode;
+  AudioQuality get audioQuality => _audioQuality;
+  bool get autoplayEnabled => _autoplayEnabled;
+  bool get sponsorBlockEnabled => _sponsorBlockEnabled;
+  bool get skipSilenceEnabled => _skipSilenceEnabled;
+  bool get loudnessBoostEnabled => _loudnessBoostEnabled;
+  EqualizerPreset get eqPreset => _eqPreset;
+  AndroidEqualizer? get androidEqualizer => _androidEqualizer;
+  bool get hasNativeEqualizer => _androidEqualizer != null;
+
+  void _initPlayer() {
+    const fastLoadConfig = AudioLoadConfiguration(
+      androidLoadControl: AndroidLoadControl(
+        minBufferDuration: Duration(seconds: 15),
+        maxBufferDuration: Duration(seconds: 45),
+        bufferForPlaybackDuration: Duration(milliseconds: 500),
+        bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 1000),
+      ),
+    );
+
+    if (!kIsWeb && Platform.isAndroid) {
+      _androidEqualizer = AndroidEqualizer();
+      _loudnessEnhancer = AndroidLoudnessEnhancer();
+      _player = AudioPlayer(
+        audioLoadConfiguration: fastLoadConfig,
+        audioPipeline: AudioPipeline(
+          androidAudioEffects: [
+            _androidEqualizer!,
+            _loudnessEnhancer!,
+          ],
+        ),
+      );
+    } else {
+      _player = AudioPlayer(audioLoadConfiguration: fastLoadConfig);
+    }
+  }
+
+  Future<void> _init() async {
+    final session = await AudioSession.instance;
+    await session.configure(const AudioSessionConfiguration.music());
+
+    // Pause when headphones are unplugged
+    session.becomingNoisyEventStream.listen((_) => pause());
+
+    // Forward player events to audio_service PlaybackState
+    _player.playbackEventStream.listen(_broadcastState);
+
+    // SponsorBlock auto-skip listener
+    _player.positionStream.listen((pos) {
+      if (!_sponsorBlockEnabled || _activeSkipSegments.isEmpty) return;
+      final sec = pos.inMilliseconds / 1000.0;
+      for (final seg in _activeSkipSegments) {
+        if (sec >= seg.startSec &&
+            sec < seg.endSec - 0.5 &&
+            _lastSkippedSegmentStart != seg.startSec) {
+          _lastSkippedSegmentStart = seg.startSec;
+          _player.seek(seg.end);
+          sponsorSkipNotice$.add('Đã bỏ qua đoạn không phải nhạc (${seg.category})');
+          break;
+        }
+      }
+    });
+
+    // Handle track completion
+    _player.processingStateStream.listen((state) async {
+      if (state == ProcessingState.completed) {
+        final finishedSong = currentSong$.value;
+        if (finishedSong != null) {
+          onTrackSignal?.call(finishedSong, SignalType.complete);
+        }
+        await _handleTrackCompleted();
+      }
+    });
+  }
+
+  // ---- Phase 4 Audio DSP & Enhancement Controls ----
+  void setAudioQuality(AudioQuality quality) {
+    _audioQuality = quality;
+  }
+
+  void setAutoplayEnabled(bool enabled) {
+    _autoplayEnabled = enabled;
+  }
+
+  void setSponsorBlockEnabled(bool enabled) {
+    _sponsorBlockEnabled = enabled;
+  }
+
+  Future<void> setSkipSilenceEnabled(bool enabled) async {
+    _skipSilenceEnabled = enabled;
+    if (!kIsWeb && Platform.isAndroid) {
+      await _player.setSkipSilenceEnabled(enabled);
+    }
+  }
+
+  Future<void> setLoudnessBoostEnabled(bool enabled) async {
+    _loudnessBoostEnabled = enabled;
+    if (_loudnessEnhancer != null) {
+      await _loudnessEnhancer!.setEnabled(enabled);
+      await _loudnessEnhancer!.setTargetGain(enabled ? 0.5 : 0.0);
+    }
+  }
+
+  Future<void> applyEqualizerPreset(EqualizerPreset preset) async {
+    _eqPreset = preset;
+    eqPreset$.add(preset);
+
+    final eq = _androidEqualizer;
+    if (eq == null) return;
+
+    await eq.setEnabled(preset != EqualizerPreset.flat);
+    try {
+      final params = await eq.parameters;
+      final bands = params.bands;
+      for (var i = 0; i < bands.length; i++) {
+        final gainIndex = i.clamp(0, preset.gainsDb.length - 1);
+        final target = preset.gainsDb[gainIndex]
+            .clamp(params.minDecibels, params.maxDecibels);
+        await bands[i].setGain(target);
+      }
+    } catch (_) {
+      // Equalizer hardware parameters unavailable on emulator/device
+    }
+  }
+
+  Future<void> playSong(Song song, {List<Song>? queueSongs}) async {
+    _recordSkipOrPartialIfNeeded();
+
+    if (queueSongs != null && queueSongs.isNotEmpty) {
+      _songs
+        ..clear()
+        ..addAll(queueSongs);
+      _currentIndex = _songs.indexWhere((s) => s.id == song.id);
+      if (_currentIndex == -1) {
+        _songs.insert(0, song);
+        _currentIndex = 0;
+      }
+    } else {
+      final existingIdx = _songs.indexWhere((s) => s.id == song.id);
+      if (existingIdx != -1) {
+        _currentIndex = existingIdx;
+      } else {
+        _songs
+          ..clear()
+          ..add(song);
+        _currentIndex = 0;
+      }
+    }
+
+    _syncQueueStreams();
+    await _loadAndPlayCurrent();
+  }
+
+  Future<void> addToQueue(Song song) async {
+    if (_songs.any((s) => s.id == song.id)) return;
+    _songs.add(song);
+    _syncQueueStreams();
+  }
+
+  Future<void> playNextInQueue(Song song) async {
+    _songs.removeWhere((s) => s.id == song.id);
+    final insertAt = (_currentIndex + 1).clamp(0, _songs.length);
+    _songs.insert(insertAt, song);
+    _syncQueueStreams();
+  }
+
+  Future<void> reorderQueue(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= _songs.length) return;
+    if (newIndex < 0 || newIndex >= _songs.length) return;
+    final moved = _songs.removeAt(oldIndex);
+    _songs.insert(newIndex, moved);
+    if (_currentIndex == oldIndex) {
+      _currentIndex = newIndex;
+    } else if (oldIndex < _currentIndex && newIndex >= _currentIndex) {
+      _currentIndex -= 1;
+    } else if (oldIndex > _currentIndex && newIndex <= _currentIndex) {
+      _currentIndex += 1;
+    }
+    _syncQueueStreams();
+  }
+
+  Future<void> removeFromQueue(int index) async {
+    if (index < 0 || index >= _songs.length) return;
+    if (index == _currentIndex) return;
+    _songs.removeAt(index);
+    if (index < _currentIndex) _currentIndex -= 1;
+    _syncQueueStreams();
+  }
+
+  Future<void> _loadAndPlayCurrent({bool retry = false}) async {
+    if (_currentIndex < 0 || _currentIndex >= _songs.length) return;
+    final song = _songs[_currentIndex];
+    currentSong$.add(song);
+    mediaItem.add(song.toMediaItem());
+    isLoadingStream$.add(true);
+    _activeSkipSegments = const [];
+    _lastSkippedSegmentStart = null;
+
+    // Fetch SponsorBlock segments in background without delaying playback
+    if (_sponsorBlockEnabled) {
+      unawaited(
+        _sponsorBlock.getSkipSegments(song.id).then((segments) {
+          if (currentSong$.value?.id == song.id) {
+            _activeSkipSegments = segments;
+          }
+        }),
+      );
+    }
+
+    try {
+      AudioSource source;
+      final savedLocalPath = song.localPath ?? await localPathLookup?.call(song.id);
+      final hasRealLocalFile = !kIsWeb &&
+          savedLocalPath != null &&
+          savedLocalPath.isNotEmpty &&
+          await File(savedLocalPath).exists();
+
+      if (hasRealLocalFile) {
+        source = AudioSource.file(savedLocalPath);
+      } else if (_yt.useProxy && !song.id.startsWith('web_demo_')) {
+        final proxyUrl = _yt.getProxyStreamUrl(
+          song.id,
+          quality: _audioQuality,
+        );
+        source = AudioSource.uri(Uri.parse(proxyUrl));
+      } else if (kIsWeb) {
+        final url = await _yt.getAudioStreamUrl(
+          song.id,
+          quality: _audioQuality,
+          forceRefresh: retry,
+        );
+        source = AudioSource.uri(Uri.parse(url));
+      } else {
+        final resolved = await _yt.getResolvedAudioStream(
+          song.id,
+          quality: _audioQuality,
+          forceRefresh: retry,
+        );
+        source = YouTubeStreamAudioSource(
+          resolved: resolved,
+          dio: _yt.dio,
+          tag: song.id,
+        );
+      }
+
+      await _player.setAudioSource(source);
+      isLoadingStream$.add(false);
+      // Do NOT await _player.play() — in just_audio, play() completes only when paused/finished!
+      unawaited(_player.play());
+
+      // Pre-fetch next track in queue in background so skipping is instant
+      if (_currentIndex + 1 < _songs.length) {
+        final nextSong = _songs[_currentIndex + 1];
+        unawaited(_yt.prefetchAudioUrl(nextSong.id, quality: _audioQuality));
+      }
+    } catch (e) {
+      if (!retry && song.localPath == null) {
+        await _loadAndPlayCurrent(retry: true);
+        return;
+      }
+      rethrow;
+    } finally {
+      isLoadingStream$.add(false);
+    }
+  }
+
+  Future<void> _handleTrackCompleted() async {
+    if (_repeatMode == AudioServiceRepeatMode.one) {
+      await _player.seek(Duration.zero);
+      unawaited(_player.play());
+      return;
+    }
+
+    if (_currentIndex + 1 < _songs.length) {
+      _currentIndex += 1;
+      await _loadAndPlayCurrent();
+      return;
+    }
+
+    if (_repeatMode == AudioServiceRepeatMode.all && _songs.isNotEmpty) {
+      _currentIndex = 0;
+      await _loadAndPlayCurrent();
+      return;
+    }
+
+    // Smart Autoplay: fetch personalized related tracks
+    if (_autoplayEnabled && currentSong$.value != null && onNeedAutoplay != null) {
+      final related = await onNeedAutoplay!(currentSong$.value!);
+      final existingIds = _songs.map((s) => s.id).toSet();
+      final fresh = related.where((s) => !existingIds.contains(s.id)).toList();
+      if (fresh.isNotEmpty) {
+        _songs.addAll(fresh);
+        _currentIndex += 1;
+        _syncQueueStreams();
+        await _loadAndPlayCurrent();
+      }
+    }
+  }
+
+  void _recordSkipOrPartialIfNeeded() {
+    final prev = currentSong$.value;
+    if (prev == null) return;
+    final posSec = _player.position.inSeconds;
+    final durSec = (_player.duration ?? prev.duration).inSeconds;
+    if (durSec <= 0) return;
+
+    final ratio = posSec / durSec;
+    if (posSec > 2 && posSec < 15 && ratio < 0.2) {
+      onTrackSignal?.call(prev, SignalType.skip);
+    } else if (ratio >= 0.4 && ratio < 0.8) {
+      onTrackSignal?.call(prev, SignalType.partialPlay);
+    } else if (ratio >= 0.8) {
+      onTrackSignal?.call(prev, SignalType.complete);
+    }
+  }
+
+  void _syncQueueStreams() {
+    songsQueue$.add(List.unmodifiable(_songs));
+    queue.add(_songs.map((s) => s.toMediaItem()).toList());
+  }
+
+  // ---- Sleep Timer ----
+  void setSleepTimer(Duration? duration) {
+    _sleepTimer?.cancel();
+    if (duration == null) {
+      sleepTimerEnd$.add(null);
+      return;
+    }
+    final endTime = DateTime.now().add(duration);
+    sleepTimerEnd$.add(endTime);
+    _sleepTimer = Timer(duration, () async {
+      const steps = 10;
+      final initialVol = _player.volume;
+      for (var i = steps - 1; i >= 0; i--) {
+        await _player.setVolume(initialVol * (i / steps));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      await pause();
+      await _player.setVolume(initialVol);
+      sleepTimerEnd$.add(null);
+    });
+  }
+
+  // ---- BaseAudioHandler Overrides ----
+  @override
+  Future<void> play() => _player.play();
+
+  @override
+  Future<void> pause() => _player.pause();
+
+  @override
+  Future<void> seek(Duration position) => _player.seek(position);
+
+  @override
+  Future<void> stop() async {
+    await _player.stop();
+    await super.stop();
+  }
+
+  @override
+  Future<void> skipToNext() async {
+    if (_songs.isEmpty) return;
+    _recordSkipOrPartialIfNeeded();
+    if (_currentIndex + 1 < _songs.length) {
+      _currentIndex += 1;
+      await _loadAndPlayCurrent();
+    } else if (_repeatMode == AudioServiceRepeatMode.all) {
+      _currentIndex = 0;
+      await _loadAndPlayCurrent();
+    } else if (_autoplayEnabled && currentSong$.value != null && onNeedAutoplay != null) {
+      final related = await onNeedAutoplay!(currentSong$.value!);
+      final existingIds = _songs.map((s) => s.id).toSet();
+      final fresh = related.where((s) => !existingIds.contains(s.id)).toList();
+      if (fresh.isNotEmpty) {
+        _songs.addAll(fresh);
+        _currentIndex += 1;
+        _syncQueueStreams();
+        await _loadAndPlayCurrent();
+      }
+    }
+  }
+
+  @override
+  Future<void> skipToPrevious() async {
+    if (_songs.isEmpty) return;
+    if (_player.position.inSeconds > 3) {
+      await _player.seek(Duration.zero);
+      return;
+    }
+    if (_currentIndex > 0) {
+      _currentIndex -= 1;
+      await _loadAndPlayCurrent();
+    }
+  }
+
+  @override
+  Future<void> skipToQueueItem(int index) async {
+    if (index < 0 || index >= _songs.length) return;
+    _recordSkipOrPartialIfNeeded();
+    _currentIndex = index;
+    await _loadAndPlayCurrent();
+  }
+
+  @override
+  Future<void> setSpeed(double speed) async {
+    await _player.setSpeed(speed);
+    playbackSpeed$.add(speed);
+  }
+
+  @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
+    _repeatMode = repeatMode;
+    _broadcastState(_player.playbackEvent);
+  }
+
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    _shuffleEnabled = shuffleMode != AudioServiceShuffleMode.none;
+    if (_shuffleEnabled && _songs.length > 2) {
+      final current = _currentIndex >= 0 ? _songs[_currentIndex] : null;
+      final rest = _songs.where((s) => s.id != current?.id).toList()..shuffle();
+      _songs
+        ..clear()
+        ..addAll([?current, ...rest]);
+      _currentIndex = current != null ? 0 : -1;
+      _syncQueueStreams();
+    }
+    _broadcastState(_player.playbackEvent);
+  }
+
+  void _broadcastState(PlaybackEvent event) {
+    final playing = _player.playing;
+    playbackState.add(
+      playbackState.value.copyWith(
+        controls: [
+          MediaControl.skipToPrevious,
+          if (playing) MediaControl.pause else MediaControl.play,
+          MediaControl.skipToNext,
+          MediaControl.stop,
+        ],
+        systemActions: const {
+          MediaAction.seek,
+          MediaAction.seekForward,
+          MediaAction.seekBackward,
+        },
+        androidCompactActionIndices: const [0, 1, 2],
+        processingState: const {
+          ProcessingState.idle: AudioProcessingState.idle,
+          ProcessingState.loading: AudioProcessingState.loading,
+          ProcessingState.buffering: AudioProcessingState.buffering,
+          ProcessingState.ready: AudioProcessingState.ready,
+          ProcessingState.completed: AudioProcessingState.completed,
+        }[_player.processingState]!,
+        playing: playing,
+        updatePosition: _player.position,
+        bufferedPosition: _player.bufferedPosition,
+        speed: _player.speed,
+        queueIndex: _currentIndex >= 0 ? _currentIndex : null,
+        repeatMode: _repeatMode,
+        shuffleMode: _shuffleEnabled
+            ? AudioServiceShuffleMode.all
+            : AudioServiceShuffleMode.none,
+      ),
+    );
+  }
+
+  Future<void> disposeHandler() async {
+    _sleepTimer?.cancel();
+    await sleepTimerEnd$.close();
+    await songsQueue$.close();
+    await currentSong$.close();
+    await isLoadingStream$.close();
+    await playbackSpeed$.close();
+    await eqPreset$.close();
+    await sponsorSkipNotice$.close();
+    await _player.dispose();
+  }
+}
