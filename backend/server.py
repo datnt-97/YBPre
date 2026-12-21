@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 app = FastAPI(title="YBPre Music Audio Proxy", version="1.0.0")
 
@@ -136,9 +136,206 @@ async def _ensure_audio_file(video_id: str, quality: str) -> Path:
         return await asyncio.to_thread(_run_ytdlp_download, video_id, quality)
 
 
+TUNNEL_URL_FILE = Path("/tmp/ybpre_tunnel_url.txt")
+TAILSCALE_DEFAULT_URL = os.environ.get("TAILSCALE_URL", "http://100.72.159.51:8787")
+
+
+def _read_tunnel_url() -> str:
+    try:
+        if TUNNEL_URL_FILE.exists():
+            val = TUNNEL_URL_FILE.read_text(encoding="utf-8").strip()
+            if val.startswith("http"):
+                return val
+    except OSError:
+        pass
+    return ""
+
+
+@app.get("/", response_class=HTMLResponse)
+async def landing_page(request: Request) -> HTMLResponse:
+    tunnel_url = _read_tunnel_url()
+    tailscale_url = TAILSCALE_DEFAULT_URL
+    request_origin = str(request.base_url).rstrip("/")
+    primary_url = tunnel_url or request_origin or tailscale_url
+
+    html = f"""<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YBPre Music Server • Quét QR Kết Nối</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #1b1530 0%, #0d0e14 60%);
+      color: #f4f5f7;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }}
+    .card {{
+      width: 100%;
+      max-width: 440px;
+      background: rgba(26, 28, 40, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 24px;
+      padding: 28px 24px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+      text-align: center;
+    }}
+    .badge {{
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(16, 185, 129, 0.14);
+      color: #34d399;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 14px;
+    }}
+    .dot {{ width: 8px; height: 8px; border-radius: 50%; background: #34d399; }}
+    h1 {{ font-size: 24px; font-weight: 800; margin-bottom: 6px; }}
+    .sub {{ color: #9ca3af; font-size: 13.5px; margin-bottom: 18px; }}
+    .tabs {{
+      display: flex;
+      gap: 8px;
+      background: rgba(255, 255, 255, 0.05);
+      padding: 4px;
+      border-radius: 12px;
+      margin-bottom: 18px;
+    }}
+    .tab {{
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: #9ca3af;
+      padding: 9px 10px;
+      border-radius: 9px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }}
+    .tab.active {{
+      background: #ff3b5c;
+      color: #fff;
+    }}
+    .qr-box {{
+      background: #ffffff;
+      padding: 16px;
+      border-radius: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 16px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+    }}
+    .url-box {{
+      background: rgba(255, 255, 255, 0.06);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      color: #e5e7eb;
+      word-break: break-all;
+      margin-bottom: 14px;
+    }}
+    .btn {{
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 12px 16px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      background: linear-gradient(135deg, #ff3b5c, #8b5cf6);
+      color: #fff;
+    }}
+    .hint {{
+      margin-top: 14px;
+      font-size: 12.5px;
+      color: #9ca3af;
+      line-height: 1.5;
+    }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge"><span class="dot"></span>YBPre Audio Proxy • Online</div>
+    <h1>Quét QR Kết Nối Server</h1>
+    <p class="sub">Mở app YBPre Music → Cài đặt → biểu tượng QR để cập nhật nhanh</p>
+
+    <div class="tabs">
+      <button id="tab-tunnel" class="tab active" onclick="selectMode('tunnel')">Cloudflare Public</button>
+      <button id="tab-ts" class="tab" onclick="selectMode('tailscale')">Tailscale Direct</button>
+    </div>
+
+    <div class="qr-box">
+      <div id="qrcode"></div>
+    </div>
+
+    <div id="url-display" class="url-box"></div>
+    <button class="btn" onclick="copyUrl()">Sao chép URL Server</button>
+    <p class="hint">
+      • <b>Cloudflare Public</b>: Dùng được mọi mạng 4G/5G/Wi-Fi.<br/>
+      • <b>Tailscale Direct</b>: Dùng khi điện thoại bật Tailscale (không đổi URL khi reboot).
+    </p>
+  </div>
+
+  <script>
+    const URLS = {{
+      tunnel: {tunnel_url!r} || {primary_url!r},
+      tailscale: {tailscale_url!r}
+    }};
+    let currentUrl = URLS.tunnel;
+
+    function renderQr(url) {{
+      currentUrl = url;
+      document.getElementById('url-display').textContent = url;
+      const el = document.getElementById('qrcode');
+      el.innerHTML = '';
+      new QRCode(el, {{
+        text: url,
+        width: 220,
+        height: 220,
+        colorDark: '#0d0e14',
+        colorLight: '#ffffff',
+        correctLevel: QRCode.CorrectLevel.M
+      }});
+    }}
+
+    function selectMode(mode) {{
+      document.getElementById('tab-tunnel').classList.toggle('active', mode === 'tunnel');
+      document.getElementById('tab-ts').classList.toggle('active', mode === 'tailscale');
+      renderQr(URLS[mode]);
+    }}
+
+    function copyUrl() {{
+      navigator.clipboard.writeText(currentUrl).then(() => {{
+        alert('Đã sao chép: ' + currentUrl);
+      }});
+    }}
+
+    renderQr(URLS.tunnel);
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html)
+
+
 @app.get("/health")
 async def health() -> dict[str, Any]:
-    return {"status": "ok", "ts": int(time.time())}
+    return {
+        "status": "ok",
+        "ts": int(time.time()),
+        "tunnel_url": _read_tunnel_url(),
+        "tailscale_url": TAILSCALE_DEFAULT_URL,
+    }
 
 
 @app.get("/api/stream/{video_id}")

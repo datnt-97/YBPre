@@ -6,6 +6,7 @@ import '../../core/audio/yb_audio_handler.dart';
 import '../../core/services/download_service.dart';
 import '../../core/services/youtube_service.dart';
 import '../player/equalizer_sheet.dart';
+import 'qr_scanner_screen.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -33,7 +34,13 @@ class SettingsScreen extends ConsumerWidget {
                   ? 'Đang tắt (Chạy trực tiếp Client-side)'
                   : settings.proxyBaseUrl,
             ),
-            onTap: () => _showProxyDialog(context, settings.proxyBaseUrl, notifier),
+            trailing: IconButton(
+              tooltip: 'Quét mã QR Server',
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+              onPressed: () => _scanQrAndApply(context, ref, notifier),
+            ),
+            onTap: () =>
+                _showProxyDialog(context, ref, settings.proxyBaseUrl, notifier),
           ),
           ListTile(
             leading: const Icon(Icons.high_quality_rounded),
@@ -153,8 +160,41 @@ class SettingsScreen extends ConsumerWidget {
     };
   }
 
+  Future<void> _scanQrAndApply(
+    BuildContext context,
+    WidgetRef ref,
+    SettingsNotifier notifier,
+  ) async {
+    final scannedUrl = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(builder: (_) => const QrScannerScreen()),
+    );
+    if (scannedUrl == null || scannedUrl.isEmpty) return;
+
+    await notifier.setProxyBaseUrl(scannedUrl);
+    ref.invalidate(homeFeedProvider);
+
+    // Quick health check
+    String statusText = 'Đã cập nhật server: $scannedUrl';
+    try {
+      final dio = ref.read(youtubeServiceProvider).dio;
+      final res = await dio.get<Map<String, dynamic>>('$scannedUrl/health');
+      if (res.statusCode == 200 && res.data?['status'] == 'ok') {
+        statusText = 'Kết nối Server thành công: $scannedUrl';
+      }
+    } catch (_) {
+      statusText = 'Đã lưu URL: $scannedUrl (chưa kiểm tra được /health)';
+    }
+
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(statusText)),
+      );
+    }
+  }
+
   void _showProxyDialog(
     BuildContext context,
+    WidgetRef ref,
     String current,
     SettingsNotifier notifier,
   ) {
@@ -170,8 +210,30 @@ class SettingsScreen extends ConsumerWidget {
             TextField(
               controller: ctrl,
               decoration: const InputDecoration(
-                hintText: 'http://127.0.0.1:8787 hoặc http://IP-LAN:8787',
+                hintText: 'https://xxxx.trycloudflare.com hoặc http://100.72.159.51:8787',
               ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ActionChip(
+                  avatar: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+                  label: const Text('Quét QR'),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _scanQrAndApply(context, ref, notifier);
+                  },
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.vpn_lock_rounded, size: 16),
+                  label: const Text('Tailscale PC0L02'),
+                  onPressed: () {
+                    ctrl.text = 'http://100.72.159.51:8787';
+                  },
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             const Text(
@@ -188,6 +250,7 @@ class SettingsScreen extends ConsumerWidget {
           FilledButton(
             onPressed: () {
               notifier.setProxyBaseUrl(ctrl.text);
+              ref.invalidate(homeFeedProvider);
               Navigator.pop(ctx);
             },
             child: const Text('Lưu'),

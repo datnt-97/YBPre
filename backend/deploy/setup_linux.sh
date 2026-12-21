@@ -73,7 +73,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=${INSTALL_DIR}/backend
-ExecStart=${INSTALL_DIR}/backend/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8787
+ExecStart=${INSTALL_DIR}/backend/.venv/bin/uvicorn server:app --host 0.0.0.0 --port 8787
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
