@@ -47,21 +47,14 @@ python3 -m venv "${INSTALL_DIR}/backend/.venv"
 "${INSTALL_DIR}/backend/.venv/bin/pip" install -r "${INSTALL_DIR}/backend/requirements.txt"
 chmod +x "${INSTALL_DIR}/backend/deploy/tunnel_notify.py"
 
-echo "==> [5/6] Cấu hình Email nhận URL Tunnel mới (${ENV_FILE})..."
+echo "==> [5/6] Cấu hình Telegram Bot nhận URL Tunnel mới (${ENV_FILE})..."
 if [[ ! -f "${ENV_FILE}" ]]; then
-  read -r -p "Nhập Gmail gửi thông báo (VD: you@gmail.com): " SMTP_USER
-  read -r -s -p "Nhập Gmail App Password (16 ký tự, không phải mật khẩu Gmail thường): " SMTP_PASS
-  echo ""
-  SMTP_PASS="${SMTP_PASS// /}"
-  read -r -p "Nhập Email nhận URL (Enter để dùng luôn ${SMTP_USER}): " MAIL_TO
-  MAIL_TO="${MAIL_TO:-$SMTP_USER}"
+  read -r -p "Nhập TELEGRAM_BOT_TOKEN (lấy từ @BotFather): " TELEGRAM_BOT_TOKEN
+  read -r -p "Nhập TELEGRAM_CHAT_ID (lấy từ @userinfobot): " TELEGRAM_CHAT_ID
 
   cat > "${ENV_FILE}" <<EOF
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER="${SMTP_USER}"
-SMTP_PASS="${SMTP_PASS}"
-MAIL_TO="${MAIL_TO}"
+TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN}"
+TELEGRAM_CHAT_ID="${TELEGRAM_CHAT_ID}"
 YBPRE_LOCAL_URL=http://127.0.0.1:8787
 EOF
   chmod 600 "${ENV_FILE}"
