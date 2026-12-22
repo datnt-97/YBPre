@@ -99,6 +99,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       BehaviorSubject<String?>.seeded(null);
 
   bool _completionTriggeredForCurrent = false;
+  int _loadRequestId = 0;
 
   Stream<PositionData> get positionDataStream =>
       Rx.combineLatest3<Duration, Duration, Duration?, PositionData>(
@@ -116,9 +117,13 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
                   position > effectiveDuration
               ? effectiveDuration
               : position;
+          final clampedBuf = effectiveDuration > Duration.zero &&
+                  buffered > effectiveDuration
+              ? effectiveDuration
+              : buffered;
           return PositionData(
             position: clampedPos,
-            bufferedPosition: buffered,
+            bufferedPosition: clampedBuf,
             duration: effectiveDuration,
           );
         },
@@ -344,6 +349,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   Future<void> _loadAndPlayCurrent({bool retry = false}) async {
     if (_currentIndex < 0 || _currentIndex >= _songs.length) return;
+    final reqId = ++_loadRequestId;
     final song = _songs[_currentIndex];
     currentSong$.add(song);
     mediaItem.add(song.toMediaItem());
@@ -356,7 +362,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (_sponsorBlockEnabled) {
       unawaited(
         _sponsorBlock.getSkipSegments(song.id).then((segments) {
-          if (currentSong$.value?.id == song.id) {
+          if (reqId == _loadRequestId && currentSong$.value?.id == song.id) {
             _activeSkipSegments = segments;
           }
         }),
@@ -366,16 +372,20 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     try {
       AudioSource source;
       final savedLocalPath = song.localPath ?? await localPathLookup?.call(song.id);
+      if (reqId != _loadRequestId) return;
+
       final hasRealLocalFile = !kIsWeb &&
           savedLocalPath != null &&
           savedLocalPath.isNotEmpty &&
           await File(savedLocalPath).exists();
+      if (reqId != _loadRequestId) return;
 
       if (hasRealLocalFile) {
         source = AudioSource.file(savedLocalPath);
       } else if (_yt.useProxy && !song.id.startsWith('web_demo_')) {
         // Wait for proxy to cache cold tracks (up to 45s) so ExoPlayer never hits 8s timeout
         await _yt.warmUpProxyStream(song.id, quality: _audioQuality);
+        if (reqId != _loadRequestId) return;
         final proxyUrl = _yt.getProxyStreamUrl(
           song.id,
           quality: _audioQuality,
@@ -387,6 +397,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           quality: _audioQuality,
           forceRefresh: retry,
         );
+        if (reqId != _loadRequestId) return;
         source = AudioSource.uri(Uri.parse(url));
       } else {
         final resolved = await _yt.getResolvedAudioStream(
@@ -394,6 +405,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           quality: _audioQuality,
           forceRefresh: retry,
         );
+        if (reqId != _loadRequestId) return;
         source = YouTubeStreamAudioSource(
           resolved: resolved,
           dio: _yt.dio,
@@ -401,7 +413,10 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         );
       }
 
+      if (reqId != _loadRequestId) return;
       await _player.setAudioSource(source);
+      if (reqId != _loadRequestId) return;
+
       isLoadingStream$.add(false);
       // Do NOT await _player.play() — in just_audio, play() completes only when paused/finished!
       unawaited(_player.play());
@@ -412,13 +427,17 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         unawaited(_yt.prefetchAudioUrl(nextSong.id, quality: _audioQuality));
       }
     } catch (e) {
-      if (!retry && song.localPath == null) {
+      if (reqId != _loadRequestId) return;
+      final isAuthError = e.toString().contains('401');
+      if (!retry && !isAuthError && song.localPath == null) {
         await _loadAndPlayCurrent(retry: true);
         return;
       }
       rethrow;
     } finally {
-      isLoadingStream$.add(false);
+      if (reqId == _loadRequestId) {
+        isLoadingStream$.add(false);
+      }
     }
   }
 

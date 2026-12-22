@@ -15,6 +15,7 @@ class DownloadService {
 
   final YouTubeService _yt;
   final AppDatabase _db;
+  final Set<String> _activeDownloads = {};
 
   Future<Directory> _getOfflineDir() async {
     final base = await getApplicationDocumentsDirectory();
@@ -39,87 +40,99 @@ class DownloadService {
       return updated;
     }
 
-    final dir = await _getOfflineDir();
-    final safeId = song.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    if (_activeDownloads.contains(song.id)) {
+      throw Exception('Bài hát này đang được tải xuống.');
+    }
+    _activeDownloads.add(song.id);
 
-    // Use Proxy Server when enabled (zero 403, full speed, works on all copyrighted MVs)
-    if (_yt.useProxy) {
-      final proxyUrl = _yt.getProxyStreamUrl(song.id, quality: quality);
-      final tempPath = p.join(dir.path, '$safeId.part');
-      final tempFile = File(tempPath);
+    try {
+      final dir = await _getOfflineDir();
+      final safeId = song.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+
+      // Use Proxy Server when enabled (zero 403, full speed, works on all copyrighted MVs)
+      if (_yt.useProxy) {
+        final proxyUrl = _yt.getProxyStreamUrl(song.id, quality: quality);
+        final tempPath = p.join(dir.path, '$safeId.part');
+        final tempFile = File(tempPath);
+        try {
+          final response = await _yt.dio.download(
+            proxyUrl,
+            tempPath,
+            options: Options(receiveTimeout: const Duration(seconds: 60)),
+            onReceiveProgress: (received, total) {
+              if (total > 0) {
+                onProgress?.call((received / total).clamp(0.0, 1.0));
+              }
+            },
+          );
+          if (!await tempFile.exists() || await tempFile.length() < 1024) {
+            throw Exception('File âm thanh tải về không hợp lệ hoặc bị rỗng.');
+          }
+          final ext = response.headers.value('x-audio-ext') ?? 'm4a';
+          final finalPath = p.join(dir.path, '$safeId.$ext');
+          final targetFile = File(finalPath);
+          if (await targetFile.exists()) {
+            await targetFile.delete();
+          }
+          await tempFile.rename(finalPath);
+          final updated = song.copyWith(localPath: finalPath);
+          await _db.updateSongLocalPath(song, finalPath);
+          return updated;
+        } catch (e) {
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+          rethrow;
+        }
+      }
+
+      final resolved = await _yt.getResolvedAudioStream(
+        song.id,
+        quality: quality,
+      );
+      final finalPath = p.join(dir.path, '$safeId.${resolved.containerExt}');
+      final tempFile = File('$finalPath.part');
+
+      final totalBytes = resolved.contentLength;
+      int receivedBytes = 0;
+
+      final sink = tempFile.openWrite();
       try {
-        final response = await _yt.dio.download(
-          proxyUrl,
-          tempPath,
-          options: Options(receiveTimeout: const Duration(seconds: 60)),
-          onReceiveProgress: (received, total) {
-            if (total > 0) {
-              onProgress?.call((received / total).clamp(0.0, 1.0));
-            }
-          },
-        );
-        final ext = response.headers.value('x-audio-ext') ?? 'm4a';
-        final finalPath = p.join(dir.path, '$safeId.$ext');
+        await for (final chunk in _yt.openAudioStream(resolved)) {
+          sink.add(chunk);
+          receivedBytes += chunk.length;
+          if (totalBytes > 0) {
+            onProgress?.call((receivedBytes / totalBytes).clamp(0.0, 1.0));
+          }
+        }
+        await sink.flush();
+        await sink.close();
+
+        if (receivedBytes < 1024) {
+          throw Exception('Tệp âm thanh tải về bị rỗng.');
+        }
+
         final targetFile = File(finalPath);
         if (await targetFile.exists()) {
           await targetFile.delete();
         }
         await tempFile.rename(finalPath);
-        final updated = song.copyWith(localPath: finalPath);
-        await _db.updateSongLocalPath(song, finalPath);
-        return updated;
       } catch (e) {
+        try {
+          await sink.close();
+        } catch (_) {}
         if (await tempFile.exists()) {
           await tempFile.delete();
         }
         rethrow;
       }
+
+      final updated = song.copyWith(localPath: finalPath);
+      await _db.updateSongLocalPath(song, finalPath);
+      return updated;
+    } finally {
+      _activeDownloads.remove(song.id);
     }
-
-    final resolved = await _yt.getResolvedAudioStream(
-      song.id,
-      quality: quality,
-    );
-    final finalPath = p.join(dir.path, '$safeId.${resolved.containerExt}');
-    final tempFile = File('$finalPath.part');
-
-    final totalBytes = resolved.contentLength;
-    int receivedBytes = 0;
-
-    final sink = tempFile.openWrite();
-    try {
-      await for (final chunk in _yt.openAudioStream(resolved)) {
-        sink.add(chunk);
-        receivedBytes += chunk.length;
-        if (totalBytes > 0) {
-          onProgress?.call((receivedBytes / totalBytes).clamp(0.0, 1.0));
-        }
-      }
-      await sink.flush();
-      await sink.close();
-
-      if (receivedBytes == 0) {
-        throw Exception('Tệp âm thanh tải về bị rỗng.');
-      }
-
-      final targetFile = File(finalPath);
-      if (await targetFile.exists()) {
-        await targetFile.delete();
-      }
-      await tempFile.rename(finalPath);
-    } catch (e) {
-      try {
-        await sink.close();
-      } catch (_) {}
-      if (await tempFile.exists()) {
-        await tempFile.delete();
-      }
-      rethrow;
-    }
-
-    final updated = song.copyWith(localPath: finalPath);
-    await _db.updateSongLocalPath(song, finalPath);
-    return updated;
   }
 
   Future<void> deleteDownloadedSong(Song song) async {
