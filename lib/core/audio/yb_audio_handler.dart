@@ -190,8 +190,9 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // Pause when headphones are unplugged
     session.becomingNoisyEventStream.listen((_) => pause());
 
-    // Forward player events to audio_service PlaybackState
+    // Forward player events AND playing state changes to audio_service PlaybackState
     _player.playbackEventStream.listen(_broadcastState);
+    _player.playingStream.listen((_) => _broadcastState(_player.playbackEvent));
 
     // SponsorBlock auto-skip + guard against trailing silence past real YouTube duration
     _player.positionStream.listen((pos) {
@@ -414,12 +415,28 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       }
 
       if (reqId != _loadRequestId) return;
-      await _player.setAudioSource(source);
+      final session = await AudioSession.instance;
+      await session.setActive(true);
+      if (reqId != _loadRequestId) return;
+
+      await _player.setAudioSource(
+        source,
+        initialPosition: Duration.zero,
+        preload: true,
+      );
       if (reqId != _loadRequestId) return;
 
       isLoadingStream$.add(false);
       // Do NOT await _player.play() — in just_audio, play() completes only when paused/finished!
       unawaited(_player.play());
+      // Ensure playback actually starts on first tap if ExoPlayer was still settling
+      Future<void>.delayed(const Duration(milliseconds: 200), () {
+        if (reqId == _loadRequestId &&
+            !_player.playing &&
+            _player.processingState == ProcessingState.ready) {
+          unawaited(_player.play());
+        }
+      });
 
       // Pre-fetch next track in queue in background so skipping is instant
       if (_currentIndex + 1 < _songs.length) {
