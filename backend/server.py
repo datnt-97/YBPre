@@ -79,7 +79,13 @@ def _evict_cache_if_needed() -> None:
 def _find_cached_file(video_id: str, quality: str) -> Path | None:
     prefix = f"{video_id}_{quality}."
     for f in CACHE_DIR.iterdir():
-        if f.is_file() and f.name.startswith(prefix) and not f.name.endswith(".part"):
+        if (
+            f.is_file()
+            and f.name.startswith(prefix)
+            and not f.name.startswith(".tmp_")
+            and not f.name.endswith(".part")
+            and ".fixed." not in f.name
+        ):
             if f.stat().st_size > 1024:
                 os.utime(f, None)
                 return f
@@ -93,13 +99,21 @@ def _run_ytdlp_download(video_id: str, quality: str) -> Path:
         "high": "bestaudio[ext=m4a]/bestaudio/best",
     }.get(quality, "bestaudio[ext=m4a]/bestaudio/best")
 
-    out_tmpl = str(CACHE_DIR / f"{video_id}_{quality}.%(ext)s")
+    tmp_prefix = f".tmp_{video_id}_{quality}."
+    # Clean any stale partial temp files from prior interrupted runs
+    for old in CACHE_DIR.iterdir():
+        if old.is_file() and old.name.startswith(tmp_prefix):
+            old.unlink(missing_ok=True)
+
+    out_tmpl = str(CACHE_DIR / f".tmp_{video_id}_{quality}.%(ext)s")
     cmd = [
         sys.executable,
         "-m",
         "yt_dlp",
         "--no-playlist",
         "--no-warnings",
+        "--fixup",
+        "force",
         "--js-runtimes",
         "node",
         "-f",
@@ -113,27 +127,41 @@ def _run_ytdlp_download(video_id: str, quality: str) -> Path:
         cmd,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=180,
     )
     if result.returncode != 0:
+        for old in CACHE_DIR.iterdir():
+            if old.is_file() and old.name.startswith(tmp_prefix):
+                old.unlink(missing_ok=True)
         err = (result.stderr or result.stdout or "yt-dlp failed").strip()
         raise RuntimeError(err.splitlines()[-1] if err else "yt-dlp failed")
 
-    cached = _find_cached_file(video_id, quality)
-    if cached is None:
-        raise RuntimeError("Không tìm thấy file audio sau khi tải.")
+    downloaded: Path | None = None
+    for f in CACHE_DIR.iterdir():
+        if f.is_file() and f.name.startswith(tmp_prefix) and not f.name.endswith(".part"):
+            if f.stat().st_size > 1024:
+                downloaded = f
+                break
 
-    # Fix YouTube DASH M4A 2x duration header bug using fast stream-copy remux (zero re-encode, <50ms)
-    if cached.suffix.lower() in (".m4a", ".mp4") and shutil.which("ffmpeg"):
-        fixed_path = cached.with_suffix(".fixed.m4a")
+    if downloaded is None:
+        raise RuntimeError("Không tìm thấy file audio hoàn chỉnh sau khi tải.")
+
+    ext = downloaded.suffix.lower() or ".m4a"
+    final_path = CACHE_DIR / f"{video_id}_{quality}{ext}"
+
+    # Rebuild MP4/M4A PTS timestamps & faststart moov atom so 1-hour mixes never go silent
+    if ext in (".m4a", ".mp4") and shutil.which("ffmpeg"):
+        fixed_path = CACHE_DIR / f".tmp_{video_id}_{quality}.fixed.m4a"
         remux = subprocess.run(
             [
                 "ffmpeg",
                 "-y",
                 "-v",
                 "error",
+                "-fflags",
+                "+genpts+discardcorrupt",
                 "-i",
-                str(cached),
+                str(downloaded),
                 "-vn",
                 "-c:a",
                 "copy",
@@ -143,15 +171,19 @@ def _run_ytdlp_download(video_id: str, quality: str) -> Path:
             ],
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=60,
         )
         if remux.returncode == 0 and fixed_path.exists() and fixed_path.stat().st_size > 1024:
-            os.replace(fixed_path, cached)
-        elif fixed_path.exists():
+            downloaded.unlink(missing_ok=True)
+            os.replace(fixed_path, final_path)
+        else:
             fixed_path.unlink(missing_ok=True)
+            os.replace(downloaded, final_path)
+    else:
+        os.replace(downloaded, final_path)
 
     _evict_cache_if_needed()
-    return cached
+    return final_path
 
 
 async def _ensure_audio_file(video_id: str, quality: str) -> Path:
@@ -500,21 +532,27 @@ async def stream_audio(
             },
         )
 
-    # Parse HTTP Range: bytes=start-end for instant seeking in ExoPlayer / AVPlayer / Web
+    # Parse HTTP Range: bytes=start-end for instant seeking in ExoPlayer / AVPlayer / Web.
+    # Cap open-ended ranges (bytes=start-) to 2MB chunks so Cloudflare Tunnel never drops
+    # long-running streams on 1-hour tracks (ExoPlayer/AVPlayer seamlessly fetch next 2MB).
+    MAX_OPEN_RANGE_CHUNK = 2 * 1024 * 1024
     try:
         unit, rng = range_header.split("=", 1)
         if unit.strip().lower() != "bytes":
             raise ValueError("Unsupported range unit")
         start_str, end_str = rng.split("-", 1)
         start = int(start_str) if start_str else 0
-        end = int(end_str) if end_str else file_size - 1
-        end = min(end, file_size - 1)
+        if end_str:
+            end = min(int(end_str), file_size - 1)
+        else:
+            end = min(start + MAX_OPEN_RANGE_CHUNK - 1, file_size - 1)
         if start > end or start >= file_size:
             raise HTTPException(status_code=416, detail="Range Not Satisfiable")
     except HTTPException:
         raise
     except Exception:
-        start, end = 0, file_size - 1
+        start = 0
+        end = min(MAX_OPEN_RANGE_CHUNK - 1, file_size - 1)
 
     content_length = end - start + 1
 
