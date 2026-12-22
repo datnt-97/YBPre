@@ -140,12 +140,14 @@ def _run_ytdlp_download(video_id: str, quality: str) -> Path:
     ext = downloaded.suffix.lower() or ".m4a"
     final_path = CACHE_DIR / f"{video_id}_{quality}{ext}"
 
-    # Rebuild MP4/M4A PTS timestamps & faststart moov atom so 1-hour mixes never go silent
-    if ext in (".m4a", ".mp4") and shutil.which("ffmpeg"):
+    # Rebuild raw YouTube ftypdash into universal Apple/Android M4A (ftypM4A + faststart)
+    # Raw 'ftypdash' causes silent playback on iOS AVPlayer and 2x duration / 3-min drop on ExoPlayer!
+    ffmpeg_bin = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+    if ext in (".m4a", ".mp4") and Path(ffmpeg_bin).exists():
         fixed_path = CACHE_DIR / f".tmp_{video_id}_{quality}.fixed.m4a"
         remux = subprocess.run(
             [
-                "ffmpeg",
+                ffmpeg_bin,
                 "-y",
                 "-v",
                 "error",
@@ -156,6 +158,8 @@ def _run_ytdlp_download(video_id: str, quality: str) -> Path:
                 "-vn",
                 "-c:a",
                 "copy",
+                "-f",
+                "ipod",
                 "-movflags",
                 "+faststart",
                 str(fixed_path),
@@ -168,9 +172,12 @@ def _run_ytdlp_download(video_id: str, quality: str) -> Path:
             downloaded.unlink(missing_ok=True)
             os.replace(fixed_path, final_path)
         else:
+            print(f"[WARN] ffmpeg remux failed: {remux.stderr}", flush=True)
             fixed_path.unlink(missing_ok=True)
             os.replace(downloaded, final_path)
     else:
+        if ext in (".m4a", ".mp4"):
+            print("[WARN] ffmpeg not installed! Raw ftypdash M4A may not play on iOS/Android.", flush=True)
         os.replace(downloaded, final_path)
 
     _evict_cache_if_needed()
@@ -482,6 +489,7 @@ async def health() -> dict[str, Any]:
         "status": "ok",
         "ts": int(time.time()),
         "auth_required": bool(API_PASSWORD),
+        "ffmpeg": bool(shutil.which("ffmpeg") or Path("/usr/bin/ffmpeg").exists()),
         "tailscale_url": TAILSCALE_DEFAULT_URL,
     }
 
