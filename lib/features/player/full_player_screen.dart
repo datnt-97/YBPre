@@ -22,6 +22,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
   String? _extractedSongId;
   Color _dynamicAccent = AppTheme.primaryAccent;
   Color _dynamicBgTint = const Color(0xFF1A1625);
+  double? _dragPositionMs;
 
   Future<void> _extractDynamicColors(Song song) async {
     if (_extractedSongId == song.id || song.thumbnailUrl.isEmpty) return;
@@ -76,7 +77,12 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
         ref.watch(eqPresetProvider).asData?.value ?? EqualizerPreset.flat;
 
     final position = posData?.position ?? Duration.zero;
+    final buffered = posData?.bufferedPosition ?? Duration.zero;
     final duration = posData?.duration ?? currentSong.duration;
+    final maxMs = duration.inMilliseconds.toDouble().clamp(1.0, double.infinity);
+    final displayPosMs = (_dragPositionMs ?? position.inMilliseconds.toDouble())
+        .clamp(0.0, maxMs);
+    final bufferedMs = buffered.inMilliseconds.toDouble().clamp(0.0, maxMs);
 
     return Scaffold(
       body: Stack(
@@ -298,7 +304,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
 
                 const SizedBox(height: 12),
 
-                // Seekbar
+                // Seekbar with Preload/Buffer Bar & Smooth Click/Drag-to-Seek
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Column(
@@ -306,20 +312,25 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                       SliderTheme(
                         data: SliderTheme.of(context).copyWith(
                           activeTrackColor: accent,
+                          secondaryActiveTrackColor:
+                              Colors.white.withValues(alpha: 0.36),
+                          inactiveTrackColor: Colors.white.withValues(alpha: 0.14),
                           overlayColor: accent.withValues(alpha: 0.2),
                         ),
                         child: Slider(
-                          value: position.inMilliseconds.toDouble().clamp(
-                                0,
-                                duration.inMilliseconds
-                                    .toDouble()
-                                    .clamp(1, double.infinity),
-                              ),
-                          max: duration.inMilliseconds
-                              .toDouble()
-                              .clamp(1, double.infinity),
-                          onChanged: (v) =>
-                              handler.seek(Duration(milliseconds: v.toInt())),
+                          value: displayPosMs,
+                          secondaryTrackValue: bufferedMs,
+                          max: maxMs,
+                          onChangeStart: (v) {
+                            setState(() => _dragPositionMs = v);
+                          },
+                          onChanged: (v) {
+                            setState(() => _dragPositionMs = v);
+                          },
+                          onChangeEnd: (v) {
+                            setState(() => _dragPositionMs = null);
+                            handler.seek(Duration(milliseconds: v.round()));
+                          },
                         ),
                       ),
                       Padding(
@@ -328,7 +339,9 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              formatDuration(position),
+                              formatDuration(
+                                Duration(milliseconds: displayPosMs.round()),
+                              ),
                               style: TextStyle(
                                 fontSize: 12,
                                 color: Colors.white.withValues(alpha: 0.65),

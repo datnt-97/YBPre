@@ -22,6 +22,12 @@ class MiniPlayer extends ConsumerWidget {
         ? (posData.position.inMilliseconds / posData.duration.inMilliseconds)
             .clamp(0.0, 1.0)
         : 0.0;
+    final bufferedProgress =
+        (posData != null && posData.duration.inMilliseconds > 0)
+            ? (posData.bufferedPosition.inMilliseconds /
+                    posData.duration.inMilliseconds)
+                .clamp(0.0, 1.0)
+            : 0.0;
 
     return GestureDetector(
       onTap: () {
@@ -141,11 +147,28 @@ class MiniPlayer extends ConsumerWidget {
                 ],
               ),
             ),
-            LinearProgressIndicator(
-              value: progress,
-              minHeight: 2.5,
-              backgroundColor: Colors.white12,
-              valueColor: const AlwaysStoppedAnimation(AppTheme.primaryAccent),
+            SizedBox(
+              height: 2.5,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  LinearProgressIndicator(
+                    value: bufferedProgress,
+                    minHeight: 2.5,
+                    backgroundColor: Colors.white12,
+                    valueColor: AlwaysStoppedAnimation(
+                      Colors.white.withValues(alpha: 0.32),
+                    ),
+                  ),
+                  LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 2.5,
+                    backgroundColor: Colors.transparent,
+                    valueColor:
+                        const AlwaysStoppedAnimation(AppTheme.primaryAccent),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
