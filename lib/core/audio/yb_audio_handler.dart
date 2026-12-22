@@ -104,12 +104,22 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   int _loadRequestId = 0;
 
   Stream<PositionData> get positionDataStream =>
-      Rx.combineLatest3<Duration, Duration, Duration?, PositionData>(
+      Rx.combineLatest4<Duration, Duration, Duration?, bool, PositionData>(
         _player.positionStream,
         _player.bufferedPositionStream,
         _player.durationStream,
-        (position, buffered, playerDuration) {
+        isLoadingStream$,
+        (position, buffered, playerDuration, isLoading) {
           final metaDuration = currentSong$.value?.duration ?? Duration.zero;
+          // While switching/loading a new track, reset timeline immediately
+          // so old track's position/buffer never leaks into the new track UI.
+          if (isLoading) {
+            return PositionData(
+              position: Duration.zero,
+              bufferedPosition: Duration.zero,
+              duration: metaDuration,
+            );
+          }
           // Guard against YouTube DASH M4A containers reporting 2x inflated duration
           final effectiveDuration = _resolveEffectiveDuration(
             playerDuration,
@@ -198,6 +208,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
     // SponsorBlock auto-skip + guard against trailing silence past real YouTube duration
     _player.positionStream.listen((pos) {
+      if (isLoadingStream$.value) return;
       final song = currentSong$.value;
       if (song != null &&
           song.duration > Duration.zero &&
@@ -225,6 +236,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
     // Handle track completion
     _player.processingStateStream.listen((state) async {
+      if (isLoadingStream$.value) return;
       if (state == ProcessingState.completed && !_completionTriggeredForCurrent) {
         _completionTriggeredForCurrent = true;
         final finishedSong = currentSong$.value;
@@ -398,6 +410,13 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _lastSkippedSegmentStart = null;
     _completionTriggeredForCurrent = false;
 
+    // Immediately stop old track & reset playback controls so the UI,
+    // notification, and lock screen switch to the new song right away.
+    _broadcastState(_player.playbackEvent);
+    if (!retry) {
+      unawaited(_player.stop());
+    }
+
     // Fetch SponsorBlock segments in background without delaying playback
     if (_sponsorBlockEnabled) {
       unawaited(
@@ -481,6 +500,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (reqId != _loadRequestId) return;
 
       isLoadingStream$.add(false);
+      _broadcastState(_player.playbackEvent);
       // Do NOT await _player.play() — in just_audio, play() completes only when paused/finished!
       unawaited(_player.play());
       // Ensure playback actually starts on first tap if ExoPlayer was still settling
@@ -680,7 +700,8 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   void _broadcastState(PlaybackEvent event) {
-    final playing = _player.playing;
+    final loadingNewTrack = isLoadingStream$.value;
+    final playing = !loadingNewTrack && _player.playing;
     playbackState.add(
       playbackState.value.copyWith(
         controls: [
@@ -695,16 +716,19 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           MediaAction.seekBackward,
         },
         androidCompactActionIndices: const [0, 1, 2],
-        processingState: const {
-          ProcessingState.idle: AudioProcessingState.idle,
-          ProcessingState.loading: AudioProcessingState.loading,
-          ProcessingState.buffering: AudioProcessingState.buffering,
-          ProcessingState.ready: AudioProcessingState.ready,
-          ProcessingState.completed: AudioProcessingState.completed,
-        }[_player.processingState]!,
+        processingState: loadingNewTrack
+            ? AudioProcessingState.loading
+            : const {
+                ProcessingState.idle: AudioProcessingState.idle,
+                ProcessingState.loading: AudioProcessingState.loading,
+                ProcessingState.buffering: AudioProcessingState.buffering,
+                ProcessingState.ready: AudioProcessingState.ready,
+                ProcessingState.completed: AudioProcessingState.completed,
+              }[_player.processingState]!,
         playing: playing,
-        updatePosition: _player.position,
-        bufferedPosition: _player.bufferedPosition,
+        updatePosition: loadingNewTrack ? Duration.zero : _player.position,
+        bufferedPosition:
+            loadingNewTrack ? Duration.zero : _player.bufferedPosition,
         speed: _player.speed,
         queueIndex: _currentIndex >= 0 ? _currentIndex : null,
         repeatMode: _repeatMode,
