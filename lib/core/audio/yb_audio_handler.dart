@@ -438,10 +438,12 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         }
       });
 
-      // Pre-fetch next track in queue in background so skipping is instant
-      if (_currentIndex + 1 < _songs.length) {
-        final nextSong = _songs[_currentIndex + 1];
-        unawaited(_yt.prefetchAudioUrl(nextSong.id, quality: _audioQuality));
+      // Pre-fetch next 2 tracks in queue in background so skipping is instant
+      for (var offset = 1; offset <= 2; offset++) {
+        if (_currentIndex + offset < _songs.length) {
+          final nextSong = _songs[_currentIndex + offset];
+          unawaited(_yt.prefetchAudioUrl(nextSong.id, quality: _audioQuality));
+        }
       }
     } catch (e) {
       if (reqId != _loadRequestId) return;

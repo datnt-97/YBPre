@@ -71,6 +71,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     try {
       final yt = ref.read(youtubeServiceProvider);
       final songs = await yt.searchSongs(trimmed, limit: 25);
+      // Pre-warm top 2 search results on proxy while user picks a song
+      final quality = ref.read(settingsProvider).audioQuality;
+      for (final s in songs.take(2)) {
+        yt.prefetchAudioUrl(s.id, quality: quality);
+      }
       if (mounted) {
         setState(() {
           _results = songs;

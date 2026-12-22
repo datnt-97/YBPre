@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import yt_dlp
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -100,41 +101,31 @@ def _run_ytdlp_download(video_id: str, quality: str) -> Path:
     }.get(quality, "bestaudio[ext=m4a]/bestaudio/best")
 
     tmp_prefix = f".tmp_{video_id}_{quality}."
-    # Clean any stale partial temp files from prior interrupted runs
     for old in CACHE_DIR.iterdir():
         if old.is_file() and old.name.startswith(tmp_prefix):
             old.unlink(missing_ok=True)
 
     out_tmpl = str(CACHE_DIR / f".tmp_{video_id}_{quality}.%(ext)s")
-    cmd = [
-        sys.executable,
-        "-m",
-        "yt_dlp",
-        "--no-playlist",
-        "--no-warnings",
-        "--fixup",
-        "force",
-        "--js-runtimes",
-        "node",
-        "-f",
-        fmt,
-        "-o",
-        out_tmpl,
-        f"https://www.youtube.com/watch?v={video_id}",
-    ]
+    ydl_opts: dict[str, Any] = {
+        "format": fmt,
+        "outtmpl": out_tmpl,
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "fixup": "force",
+        "concurrent_fragment_downloads": 4,
+        "http_chunk_size": 2 * 1024 * 1024,
+        "js_runtimes": {"node": {}},
+    }
 
-    result = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    if result.returncode != 0:
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([f"https://www.youtube.com/watch?v={video_id}"])
+    except Exception as exc:
         for old in CACHE_DIR.iterdir():
             if old.is_file() and old.name.startswith(tmp_prefix):
                 old.unlink(missing_ok=True)
-        err = (result.stderr or result.stdout or "yt-dlp failed").strip()
-        raise RuntimeError(err.splitlines()[-1] if err else "yt-dlp failed")
+        raise RuntimeError(str(exc))
 
     downloaded: Path | None = None
     for f in CACHE_DIR.iterdir():

@@ -86,8 +86,8 @@ class PersonalizationEngine {
         limit: 10,
         maxDurationMinutes: 10,
       );
-      // Pre-warm top 2 tracks in background for instant first tap
-      for (final s in discovery.take(2)) {
+      // Pre-warm top 4 tracks in background for instant tap
+      for (final s in discovery.take(4)) {
         _yt.prefetchAudioUrl(s.id);
       }
       return HomeFeedData(
