@@ -25,5 +25,16 @@ workflows:
           cp -r build/ios/iphoneos/Runner.app build/ipa/Payload/
           cd build/ipa
           zip -r -9 YBPre-iOS-unsigned.ipa Payload
+      - name: Upload & Auto-Sign IPA (MySigner)
+        script: |
+          if [ -n "${MYSIGNER_HOOK_TOKEN:-}" ] && [ -n "${MYSIGNER_HOOK_URL:-}" ]; then
+            echo "Uploading IPA to $MYSIGNER_HOOK_URL ..."
+            curl --fail-with-body --connect-timeout 15 --max-time 180 \
+              -X POST "$MYSIGNER_HOOK_URL" \
+              -H "Authorization: Bearer ${MYSIGNER_HOOK_TOKEN}" \
+              -F "ipa_file=@build/ipa/YBPre-iOS-unsigned.ipa"
+          else
+            echo "Skipping MySigner upload (MYSIGNER_HOOK_TOKEN or MYSIGNER_HOOK_URL not set)."
+          fi
     artifacts:
       - build/ipa/YBPre-iOS-unsigned.ipa
