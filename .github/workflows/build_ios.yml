@@ -73,3 +73,16 @@ jobs:
           name: YBPre-iOS-unsigned-ipa
           path: build/ipa/YBPre-iOS-unsigned.ipa
           retention-days: 30
+
+      - name: Upload & Auto-Sign IPA (YBPre)
+        if: success() && env.MYSIGNER_HOOK_TOKEN != ''
+        env:
+          MYSIGNER_HOOK_TOKEN: ${{ secrets.MYSIGNER_HOOK_TOKEN }}
+          MYSIGNER_HOOK_URL: ${{ secrets.MYSIGNER_HOOK_URL }}
+        run: |
+          HOOK_URL="${MYSIGNER_HOOK_URL:-http://100.72.159.51:8765/api/hooks/ybpre-39824f}"
+          echo "Uploading IPA to $HOOK_URL ..."
+          curl --fail-with-body --connect-timeout 15 --max-time 180 \
+            -X POST "$HOOK_URL" \
+            -H "Authorization: Bearer ${MYSIGNER_HOOK_TOKEN}" \
+            -F "ipa_file=@build/ipa/YBPre-iOS-unsigned.ipa"
