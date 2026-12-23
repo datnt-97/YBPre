@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/audio/yb_audio_handler.dart';
 import '../core/database/app_database.dart';
@@ -8,6 +9,11 @@ import '../core/services/lyrics_service.dart';
 import '../core/services/sponsorblock_service.dart';
 import '../core/services/youtube_service.dart';
 import '../features/personalization/personalization_engine.dart';
+
+// ---- App Version Info ----
+final appInfoProvider = FutureProvider<PackageInfo>((ref) {
+  return PackageInfo.fromPlatform();
+});
 
 // ---- Core Singletons ----
 final youtubeServiceProvider = Provider<YouTubeService>((ref) {

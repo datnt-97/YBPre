@@ -19,9 +19,40 @@ class SettingsScreen extends ConsumerWidget {
         ref.watch(eqPresetProvider).asData?.value ?? EqualizerPreset.flat;
     final offlineBytes =
         ref.watch(offlineStorageBytesProvider).asData?.value ?? 0;
+    final appInfo = ref.watch(appInfoProvider).asData?.value;
+    final versionLabel = appInfo != null
+        ? 'v${appInfo.version} (Build ${appInfo.buildNumber})'
+        : 'v1.5.0';
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Cài đặt')),
+      appBar: AppBar(
+        title: const Text('Cài đặt'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  versionLabel,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 100),
         children: [
@@ -145,12 +176,26 @@ class SettingsScreen extends ConsumerWidget {
           ),
 
           const Divider(),
-          const ListTile(
-            leading: Icon(Icons.info_outline_rounded),
-            title: Text('YBPre Music v1.4.0 (Phase 4)'),
-            subtitle: Text(
-              'YouTube Audio không quảng cáo • Nghe nền • Offline • SponsorBlock • Equalizer • Dynamic Theme',
+          ListTile(
+            leading: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.asset(
+                'assets/icon/app_icon.png',
+                width: 40,
+                height: 40,
+                fit: BoxFit.cover,
+              ),
             ),
+            title: Text(
+              'YBPre Music $versionLabel',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: Text(
+              appInfo != null
+                  ? 'Package: ${appInfo.packageName}\nYouTube Audio • Nghe nền • Offline • EQ • Dynamic Theme'
+                  : 'YouTube Audio • Nghe nền • Offline • EQ • Dynamic Theme',
+            ),
+            isThreeLine: appInfo != null,
           ),
         ],
       ),

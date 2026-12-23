@@ -1,11 +1,9 @@
 import 'dart:async';
-import 'dart:io' show Directory, File, Platform;
+import 'dart:io' show File, Platform;
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:just_audio/just_audio.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:rxdart/rxdart.dart';
 import '../models/song.dart';
 import '../services/sponsorblock_service.dart';
@@ -371,43 +369,6 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _syncQueueStreams();
   }
 
-  Future<File> _getStreamCacheFile(String songId) async {
-    final tmp = await getTemporaryDirectory();
-    final dir = Directory(p.join(tmp.path, 'ybpre_stream_cache'));
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    // Lightweight LRU cleanup when temp stream cache exceeds 250MB
-    unawaited(_trimStreamCache(dir));
-    final safeId = songId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    return File(p.join(dir.path, '${safeId}_${_audioQuality.name}.m4a'));
-  }
-
-  Future<void> _trimStreamCache(Directory dir) async {
-    try {
-      const maxBytes = 250 * 1024 * 1024;
-      final files = <File>[];
-      int total = 0;
-      await for (final entity in dir.list()) {
-        if (entity is File) {
-          final len = await entity.length();
-          total += len;
-          files.add(entity);
-        }
-      }
-      if (total <= maxBytes) return;
-      final stats = await Future.wait(
-        files.map((f) async => (file: f, stat: await f.stat())),
-      );
-      stats.sort((a, b) => a.stat.modified.compareTo(b.stat.modified));
-      for (final entry in stats) {
-        if (total <= maxBytes * 0.75) break;
-        total -= entry.stat.size;
-        await entry.file.delete();
-      }
-    } catch (_) {}
-  }
-
   Future<void> _loadAndPlayCurrent({bool retry = false}) async {
     if (_currentIndex < 0 || _currentIndex >= _songs.length) return;
     final reqId = ++_loadRequestId;
@@ -453,29 +414,19 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (hasRealLocalFile) {
         source = AudioSource.file(savedLocalPath);
       } else if (_yt.useProxy && !song.id.startsWith('web_demo_')) {
-        // Wait for proxy to cache cold tracks (up to 45s) so ExoPlayer never hits 8s timeout
+        // Wait for proxy to cache cold tracks (up to 45s) so ExoPlayer/AVPlayer never times out
         await _yt.warmUpProxyStream(song.id, quality: _audioQuality);
         if (reqId != _loadRequestId) return;
         final proxyUrl = _yt.getProxyStreamUrl(
           song.id,
           quality: _audioQuality,
         );
-        final isLongMix = song.duration > const Duration(minutes: 15);
-        if (!kIsWeb && !isLongMix) {
-          // Disk-caching source for normal tracks (<= 15m):
-          // Preloads smoothly to 100% and NEVER re-downloads when seeking back or replaying!
-          final cacheFile = await _getStreamCacheFile(song.id);
-          if (reqId != _loadRequestId) return;
-          // ignore: experimental_member_use
-          source = LockCachingAudioSource(
-            Uri.parse(proxyUrl),
-            cacheFile: cacheFile,
-            tag: song.id,
-          );
-        } else {
-          // For 1-hour+ mixes, use HTTP 206 Range streaming so clicking minute 45 jumps immediately
-          source = AudioSource.uri(Uri.parse(proxyUrl));
-        }
+        // Use HTTP 206 Range streaming directly (reliable on both Android ExoPlayer & iOS AVPlayer,
+        // and avoids LockCachingAudioSource breaking on 2MB chunked 206 responses / stale lock files).
+        source = AudioSource.uri(
+          Uri.parse(proxyUrl),
+          tag: song.id,
+        );
       } else if (kIsWeb) {
         final url = await _yt.getAudioStreamUrl(
           song.id,
