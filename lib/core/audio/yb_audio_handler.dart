@@ -101,6 +101,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       BehaviorSubject<String?>.seeded(null);
 
   bool _completionTriggeredForCurrent = false;
+  bool _awaitingZeroPos = false;
   int _loadRequestId = 0;
 
   Stream<PositionData> get positionDataStream =>
@@ -111,9 +112,9 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         isLoadingStream$,
         (position, buffered, playerDuration, isLoading) {
           final metaDuration = currentSong$.value?.duration ?? Duration.zero;
-          // While switching/loading a new track, reset timeline immediately
-          // so old track's position/buffer never leaks into the new track UI.
-          if (isLoading) {
+          // While switching/loading a new track (or before player emits <= 2s),
+          // keep timeline strictly at 0:00 so old track's position never leaks in.
+          if (isLoading || _awaitingZeroPos) {
             return PositionData(
               position: Duration.zero,
               bufferedPosition: Duration.zero,
@@ -209,6 +210,14 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // SponsorBlock auto-skip + guard against trailing silence past real YouTube duration
     _player.positionStream.listen((pos) {
       if (isLoadingStream$.value) return;
+      if (_awaitingZeroPos) {
+        if (pos <= const Duration(seconds: 2)) {
+          _awaitingZeroPos = false;
+        } else {
+          // Ignore stale position carried over from previous longer track
+          return;
+        }
+      }
       final song = currentSong$.value;
       if (song != null &&
           song.duration > Duration.zero &&
@@ -409,6 +418,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _activeSkipSegments = const [];
     _lastSkippedSegmentStart = null;
     _completionTriggeredForCurrent = false;
+    _awaitingZeroPos = true;
 
     // Immediately stop old track & reset playback controls so the UI,
     // notification, and lock screen switch to the new song right away.
@@ -500,10 +510,11 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       );
       if (reqId != _loadRequestId) return;
 
-      // Ensure position starts strictly at 0:00 after switching tracks
-      if (_player.position > const Duration(milliseconds: 500)) {
-        await _player.seek(Duration.zero);
-        if (reqId != _loadRequestId) return;
+      // Always force player position back to 0:00 before starting the new track
+      await _player.seek(Duration.zero);
+      if (reqId != _loadRequestId) return;
+      if (_player.position <= const Duration(seconds: 2)) {
+        _awaitingZeroPos = false;
       }
 
       isLoadingStream$.add(false);
@@ -627,7 +638,10 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> pause() => _player.pause();
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) {
+    _awaitingZeroPos = false;
+    return _player.seek(position);
+  }
 
   @override
   Future<void> stop() async {
@@ -708,6 +722,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   void _broadcastState(PlaybackEvent event) {
     final loadingNewTrack = isLoadingStream$.value;
+    final hideStalePos = loadingNewTrack || _awaitingZeroPos;
     final playing = !loadingNewTrack && _player.playing;
     playbackState.add(
       playbackState.value.copyWith(
@@ -733,9 +748,9 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
                 ProcessingState.completed: AudioProcessingState.completed,
               }[_player.processingState]!,
         playing: playing,
-        updatePosition: loadingNewTrack ? Duration.zero : _player.position,
+        updatePosition: hideStalePos ? Duration.zero : _player.position,
         bufferedPosition:
-            loadingNewTrack ? Duration.zero : _player.bufferedPosition,
+            hideStalePos ? Duration.zero : _player.bufferedPosition,
         speed: _player.speed,
         queueIndex: _currentIndex >= 0 ? _currentIndex : null,
         repeatMode: _repeatMode,

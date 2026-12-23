@@ -52,6 +52,15 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
       );
     }
 
+    // Clear any in-progress slider drag position when the active song changes
+    ref.listen<AsyncValue<Song?>>(currentSongProvider, (prev, next) {
+      if (prev?.asData?.value?.id != next.asData?.value?.id &&
+          _dragPositionMs != null &&
+          mounted) {
+        setState(() => _dragPositionMs = null);
+      }
+    });
+
     // Notify user when SponsorBlock skips a non-music segment
     ref.listen<AsyncValue<String?>>(sponsorSkipNoticeProvider, (_, next) {
       final msg = next.asData?.value;
