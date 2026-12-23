@@ -10,10 +10,15 @@ on:
       - 'pubspec.yaml'
       - '.github/workflows/build_ios.yml'
 
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ios:
     name: Build Unsigned iOS IPA (macOS Intel)
     runs-on: macos-15-intel
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,6 +28,16 @@ jobs:
         with:
           channel: 'stable'
           cache: true
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/Pods
+            ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-pods-${{ hashFiles('pubspec.lock', 'ios/Podfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
 
       - name: Install Flutter dependencies
         run: flutter pub get
