@@ -52,6 +52,19 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
       );
     }
 
+    // Notify user when SponsorBlock skips a non-music segment
+    ref.listen<AsyncValue<String?>>(sponsorSkipNoticeProvider, (_, next) {
+      final msg = next.asData?.value;
+      if (msg != null && msg.isNotEmpty && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(msg),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    });
+
     final settings = ref.watch(settingsProvider);
     if (settings.dynamicPlayerTheme && _extractedSongId != currentSong.id) {
       _extractDynamicColors(currentSong);

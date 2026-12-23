@@ -73,7 +73,7 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   AudioServiceRepeatMode _repeatMode = AudioServiceRepeatMode.none;
   AudioQuality _audioQuality = AudioQuality.high;
   bool _autoplayEnabled = true;
-  bool _sponsorBlockEnabled = true;
+  bool _sponsorBlockEnabled = false;
   bool _skipSilenceEnabled = false;
   bool _loudnessBoostEnabled = false;
   EqualizerPreset _eqPreset = EqualizerPreset.flat;
@@ -414,7 +414,8 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // notification, and lock screen switch to the new song right away.
     _broadcastState(_player.playbackEvent);
     if (!retry) {
-      unawaited(_player.stop());
+      await _player.stop();
+      if (reqId != _loadRequestId) return;
     }
 
     // Fetch SponsorBlock segments in background without delaying playback
@@ -498,6 +499,12 @@ class YbAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         preload: true,
       );
       if (reqId != _loadRequestId) return;
+
+      // Ensure position starts strictly at 0:00 after switching tracks
+      if (_player.position > const Duration(milliseconds: 500)) {
+        await _player.seek(Duration.zero);
+        if (reqId != _loadRequestId) return;
+      }
 
       isLoadingStream$.add(false);
       _broadcastState(_player.playbackEvent);

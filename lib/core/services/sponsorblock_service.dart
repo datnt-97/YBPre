@@ -38,7 +38,7 @@ class SponsorBlockService {
         '/skipSegments',
         queryParameters: {
           'videoID': videoId,
-          'categories': '["music_offtopic","sponsor","intro","outro"]',
+          'categories': '["music_offtopic","sponsor","outro"]',
         },
         options: Options(
           validateStatus: (status) => status != null && (status == 200 || status == 404),

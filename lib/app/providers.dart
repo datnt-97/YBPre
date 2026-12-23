@@ -86,7 +86,7 @@ class AppSettings {
     this.amoledDark = false,
     this.audioQuality = AudioQuality.high,
     this.smartAutoplay = true,
-    this.sponsorBlockEnabled = true,
+    this.sponsorBlockEnabled = false,
     this.skipSilenceEnabled = false,
     this.loudnessBoostEnabled = false,
     this.dynamicPlayerTheme = true,
@@ -141,7 +141,7 @@ class SettingsNotifier extends Notifier<AppSettings> {
     final amoled = prefs.getBool('amoled_dark') ?? false;
     final qualityIdx = prefs.getInt('audio_quality') ?? AudioQuality.high.index;
     final autoplay = prefs.getBool('smart_autoplay') ?? true;
-    final sponsorBlock = prefs.getBool('sponsor_block') ?? true;
+    final sponsorBlock = prefs.getBool('sponsor_block') ?? false;
     final skipSilence = prefs.getBool('skip_silence') ?? false;
     final loudnessBoost = prefs.getBool('loudness_boost') ?? false;
     final dynamicTheme = prefs.getBool('dynamic_theme') ?? true;
